@@ -9,20 +9,40 @@ See [CLAUDE.md](./CLAUDE.md) for the full project context, architecture rules, a
 ### Prerequisites
 
 - Node.js 20+ (tested on 21)
-- A Supabase project — create one at https://supabase.com
+- Docker Desktop (for local Supabase)
+- Supabase CLI — install via `brew install supabase/tap/supabase`, or download a binary from https://github.com/supabase/cli/releases
 
-### Local development
+### Local Supabase
 
-1. Copy the environment template:
+The full Supabase stack (Postgres + Auth + Studio) runs locally in Docker via the Supabase CLI:
+
+```sh
+supabase start          # first run pulls ~1 GB of images
+supabase db reset       # apply all migrations to a clean DB
+supabase status -o env  # print URLs + keys
+supabase stop           # shut everything down
+```
+
+When the stack is running:
+- API:    http://127.0.0.1:54321
+- Studio: http://127.0.0.1:54323 (dashboard for inspecting tables, auth, logs)
+- Mail:   http://127.0.0.1:54324 (Mailpit — catches confirmation emails locally)
+- DB:     `postgresql://postgres:postgres@127.0.0.1:54322/postgres`
+
+The local stack uses fixed demo keys (committed in `.env.local`). They are NOT real secrets.
+
+### App development
+
+1. Copy the environment template once:
    ```sh
    cp .env.example .env.local
    ```
-2. Fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from your Supabase project (Settings → API).
-3. Install dependencies:
+   The committed `.env.local` already points at local Supabase; no edits needed for local dev.
+2. Install dependencies:
    ```sh
    npm install
    ```
-4. Start the dev server:
+3. Start the dev server:
    ```sh
    npm run dev
    ```
