@@ -11,9 +11,9 @@ type ButtonProps = {
 
 const variantStyles = {
   primary:
-    'bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-400 focus:ring-slate-900',
+    'bg-indigo-600 text-white hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-indigo-300 focus:ring-indigo-500 shadow-md shadow-indigo-200/70',
   secondary:
-    'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 focus:ring-slate-900',
+    'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 focus:ring-slate-300 shadow-sm',
 } as const;
 
 export default function Button({
@@ -31,7 +31,7 @@ export default function Button({
       onClick={onClick}
       disabled={isDisabled}
       aria-busy={loading || undefined}
-      className={`w-full min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-lg font-medium shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:cursor-not-allowed transition-colors ${variantStyles[variant]}`}
+      className={`w-full h-12 inline-flex items-center justify-center px-5 rounded-xl font-semibold tracking-tight focus:outline-none focus:ring-4 focus:ring-offset-0 disabled:cursor-not-allowed transition-all ${variantStyles[variant]}`}
     >
       {loading ? 'Working…' : children}
     </button>

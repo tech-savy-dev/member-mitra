@@ -37,7 +37,7 @@ export default function Field({
         required={required}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="block w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900"
+        className="block w-full h-12 px-4 rounded-xl border border-slate-200 bg-white text-slate-900 placeholder-slate-400 shadow-sm focus:outline-none focus:ring-4 focus:ring-indigo-100 focus:border-indigo-500 transition-shadow"
       />
     </div>
   );

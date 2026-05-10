@@ -31,8 +31,8 @@ test.describe('auth pages @ 375px', () => {
 
     await page.goto('/login');
 
-    await expect(page.getByRole('heading', { name: 'MemberMitra' })).toBeVisible();
-    await expect(page.getByText(/log in to your gym/i)).toBeVisible();
+    await expect(page.getByText('MemberMitra', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /log in to your gym/i })).toBeVisible();
 
     const email = page.getByLabel('Email');
     await expect(email).toBeVisible();
@@ -72,7 +72,7 @@ test.describe('auth pages @ 375px', () => {
 
     await page.goto('/signup');
 
-    await expect(page.getByText(/create your gym account/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: /create your gym account/i })).toBeVisible();
     await expect(page.getByLabel('Gym name')).toBeVisible();
     await expect(page.getByLabel('Your full name')).toBeVisible();
     await expect(page.getByLabel('Email')).toBeVisible();
