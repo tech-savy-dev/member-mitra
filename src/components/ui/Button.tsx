@@ -52,10 +52,17 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         className={cn(buttonVariants({ variant, size }), className)}
         {...props}
       >
-        {loading && !asChild && (
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        {/* Slot requires exactly one child. When asChild, forward the consumer's
+            single element verbatim and skip the loading icon (loading + asChild
+            isn't a supported combo). */}
+        {asChild ? (
+          children
+        ) : (
+          <>
+            {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {children}
+          </>
         )}
-        {children}
       </Comp>
     );
   },

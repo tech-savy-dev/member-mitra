@@ -311,27 +311,67 @@ variant button to confirm.
 
 ---
 
-## 10. Layout
+## 10. Layout — App shell
 
-### Mobile (≤ 640 px)
+Every authenticated page lives inside `<AppShell>`. The shell composes:
 
-- Single column, full-width
-- Top bar: 56 px tall, brand + page title, optional right action
-- Bottom nav: 4 destinations max, 64 px tall, label + icon
-- Content padding: `px-4` (16 px gutter)
+- `<Sidebar>` — desktop primary navigation (lg+, hidden below)
+- `<TopBar>` — sticky header with mobile hamburger, search, notifications, user menu
+- `<MobileNav>` — slide-out drawer triggered from the hamburger (lg-)
+- `<UserMenu>` — Radix dropdown anchored to the avatar in the top-right
+- `<Outlet>` — page content area, centered, max-width 1200 px
 
-### Tablet (641 – 1024 px)
+Pages render only their content (PageHeader + sections). They don't know about the shell.
 
-- Single column expanded; floating action moves to top-right
-- Sidebar appears collapsed to icons only
-- Content gutter: `px-6` (24 px)
+### Navigation source of truth
+
+`src/components/layout/nav-config.tsx` exports a single `NAV_ITEMS` array. When you add a new module:
+
+1. Register the route in this array (path, label, Lucide icon, optional `ship` step number).
+2. Add the matching `<Route>` inside `<ProtectedAppShell>` in `src/App.tsx`.
+3. Both `Sidebar` and `MobileNav` pick it up automatically — no extra wiring.
+
+### Mobile (≤ 1023 px)
+
+- No sidebar
+- TopBar: 64 px tall — hamburger (left) · brand + wordmark · notifications · user menu
+- Hamburger opens `<Sheet side="left">` covering 85 % of the viewport with the full nav list
+- Tapping a nav item closes the drawer automatically
+- Content gutter: `px-4` (16 px)
 
 ### Desktop (≥ 1024 px)
 
-- Sidebar 240 px expanded with labels
-- Top bar: 64 px tall with search bar (`Cmd-K`), notifications, profile
-- Content max-width: `1200 px`, centered, gutter `px-8`
-- Sidebar can collapse to 64 px icons via toggle (state persisted)
+- Sidebar: 240 px fixed-width column on the left — logo + wordmark, nav list, version footer
+- TopBar: 64 px — search bar (placeholder `Cmd-K`), notifications bell, theme toggle, user avatar
+- Content max-width: `1200 px`, centered, gutter `px-6` to `px-8`
+- Sidebar will gain collapse-to-icons in a later iteration if the nav list outgrows the column
+
+### Page composition pattern
+
+```tsx
+export default function MembersPage() {
+  return (
+    <>
+      <PageHeader
+        title="Members"
+        description="Track and manage your gym's members."
+        actions={<Button>Add member</Button>}
+      />
+      <Card>
+        {/* ...content... */}
+      </Card>
+    </>
+  );
+}
+```
+
+`<PageHeader>` (in `src/components/layout/PageHeader.tsx`) renders the h1 + description + actions row consistently across every page.
+
+For pages that don't have data yet, use `<PageEmptyState>` inside a `<Card>` with a Lucide icon, a heading, one sentence of copy, and an optional CTA.
+
+### Auth state
+
+`<AuthProvider>` (in `src/hooks/useAuth.tsx`) mounts above the router. It fetches the Supabase session + profile + gym ONCE and shares the resolved `AuthState` (`loading | unauthenticated | authenticated`) via context. Every `useAuth()` call (ProtectedRoute, UserMenu, DashboardPage, SettingsPage, ...) reads the same value — no duplicate fetches, no per-consumer loading flicker.
 
 ---
 

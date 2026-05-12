@@ -59,20 +59,23 @@ test.describe('auth flow against local Supabase', () => {
 
     // Wait for redirect, allowing for Supabase round-trip + profile fetch.
     await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: gymName })).toBeVisible();
-    await expect(page.getByText(/welcome, flow owner/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: /welcome back/i, level: 1 })).toBeVisible();
+    // Gym name appears in the dashboard description.
+    await expect(page.getByText(gymName)).toBeVisible();
 
     await page.screenshot({
       path: 'tests/e2e/screenshots/dashboard-mobile-375.png',
       fullPage: true,
     });
 
-    await page.getByRole('button', { name: /sign out/i }).click();
+    // Sign out lives in the user dropdown menu in the top bar.
+    await page.getByRole('button', { name: /open user menu/i }).click();
+    await page.getByRole('menuitem', { name: /sign out/i }).click();
     await expect(page).toHaveURL(/\/login$/);
 
     await fillLogin(page, { email, password: 'correcthorse' });
     await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: gymName })).toBeVisible();
+    await expect(page.getByText(gymName)).toBeVisible();
 
     expect(spy.errors, `console errors:\n${spy.errors.join('\n')}`).toEqual([]);
     expect(spy.warnings, `console warnings:\n${spy.warnings.join('\n')}`).toEqual([]);
@@ -91,8 +94,9 @@ test.describe('auth flow against local Supabase', () => {
     });
     await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
 
-    // Sign out and try logging in with the wrong password.
-    await page.getByRole('button', { name: /sign out/i }).click();
+    // Sign out via the user menu in the top bar.
+    await page.getByRole('button', { name: /open user menu/i }).click();
+    await page.getByRole('menuitem', { name: /sign out/i }).click();
     await expect(page).toHaveURL(/\/login$/);
 
     await fillLogin(page, { email, password: 'wrongpassword' });
@@ -143,19 +147,13 @@ test.describe('auth flow against local Supabase', () => {
     await expect(pageA).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
     await expect(pageB).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
 
-    // Each owner sees their own gym name as the page heading.
-    await expect(pageA.getByRole('heading', { name: gymA })).toBeVisible();
-    await expect(pageB.getByRole('heading', { name: gymB })).toBeVisible();
+    // Each owner sees their own gym name on the dashboard.
+    await expect(pageA.getByText(gymA)).toBeVisible();
+    await expect(pageB.getByText(gymB)).toBeVisible();
 
-    // Each owner does NOT see the other's gym name anywhere on the page.
+    // And does NOT see the other's gym name anywhere on the page.
     await expect(pageA.getByText(gymB, { exact: true })).toHaveCount(0);
     await expect(pageB.getByText(gymA, { exact: true })).toHaveCount(0);
-
-    // And each sees their own owner name in the welcome line, not the other's.
-    await expect(pageA.getByText(/welcome, owner a/i)).toBeVisible();
-    await expect(pageB.getByText(/welcome, owner b/i)).toBeVisible();
-    await expect(pageA.getByText(/owner b/i)).toHaveCount(0);
-    await expect(pageB.getByText(/owner a/i)).toHaveCount(0);
 
     await ctxA.close();
     await ctxB.close();

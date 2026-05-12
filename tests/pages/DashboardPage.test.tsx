@@ -1,5 +1,4 @@
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { User } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,15 +6,9 @@ import type { AuthState } from '../../src/hooks/useAuth';
 
 const mocks = vi.hoisted(() => ({
   useAuth: vi.fn<() => AuthState>(),
-  signOut: vi.fn(),
 }));
 
 vi.mock('../../src/hooks/useAuth', () => ({ useAuth: mocks.useAuth }));
-vi.mock('../../src/lib/auth', () => ({
-  signUpGymOwner: vi.fn(),
-  signIn: vi.fn(),
-  signOut: mocks.signOut,
-}));
 
 import DashboardPage from '../../src/pages/DashboardPage';
 
@@ -48,7 +41,7 @@ function renderDashboard() {
     >
       <Routes>
         <Route path="/dashboard" element={<DashboardPage />} />
-        <Route path="/login" element={<div>LOGIN_PAGE</div>} />
+        <Route path="/members" element={<div>MEMBERS_PAGE</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -56,7 +49,6 @@ function renderDashboard() {
 
 beforeEach(() => {
   mocks.useAuth.mockReset();
-  mocks.signOut.mockReset();
 });
 
 afterEach(() => {
@@ -64,28 +56,38 @@ afterEach(() => {
 });
 
 describe('DashboardPage', () => {
-  it('shows the gym name and owner full name', () => {
+  it('greets the owner by first name and names the gym in the description', () => {
     mocks.useAuth.mockReturnValue(authenticated());
     renderDashboard();
-    expect(screen.getByRole('heading', { name: 'Iron Temple' })).toBeInTheDocument();
-    expect(screen.getByText(/welcome, alice singh/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: /welcome back, alice/i, level: 1 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/iron temple/i)).toBeInTheDocument();
+  });
+
+  it('renders the four KPI stat cards', () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    renderDashboard();
+    expect(screen.getByText('Active members')).toBeInTheDocument();
+    expect(screen.getByText('Expiring this week')).toBeInTheDocument();
+    expect(screen.getByText('Monthly revenue')).toBeInTheDocument();
+    expect(screen.getByText('Pending payments')).toBeInTheDocument();
+  });
+
+  it('shows the Recent activity card with the empty state and a deep link to /members', () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    renderDashboard();
+    expect(screen.getByRole('heading', { name: /recent activity/i })).toBeInTheDocument();
+    expect(screen.getByText(/no activity yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /go to members/i })).toHaveAttribute(
+      'href',
+      '/members',
+    );
   });
 
   it('renders nothing when auth state is not authenticated (defensive guard)', () => {
     mocks.useAuth.mockReturnValue({ status: 'loading' });
     const { container } = renderDashboard();
     expect(container.firstChild).toBeNull();
-  });
-
-  it('signs out and navigates to /login when the sign-out button is clicked', async () => {
-    mocks.useAuth.mockReturnValue(authenticated());
-    mocks.signOut.mockResolvedValueOnce({ ok: true, data: null });
-    const user = userEvent.setup();
-
-    renderDashboard();
-    await user.click(screen.getByRole('button', { name: /sign out/i }));
-
-    expect(mocks.signOut).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText('LOGIN_PAGE')).toBeInTheDocument();
   });
 });

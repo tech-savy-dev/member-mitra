@@ -56,6 +56,22 @@ export default {
           from: { opacity: '1', transform: 'translateX(0)' },
           to: { opacity: '0', transform: 'translateX(100%)' },
         },
+        'sheet-slide-in-left': {
+          from: { transform: 'translateX(-100%)' },
+          to: { transform: 'translateX(0)' },
+        },
+        'sheet-slide-out-left': {
+          from: { transform: 'translateX(0)' },
+          to: { transform: 'translateX(-100%)' },
+        },
+        'sheet-slide-in-right': {
+          from: { transform: 'translateX(100%)' },
+          to: { transform: 'translateX(0)' },
+        },
+        'sheet-slide-out-right': {
+          from: { transform: 'translateX(0)' },
+          to: { transform: 'translateX(100%)' },
+        },
       },
       animation: {
         'fade-in': 'fade-in 200ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -66,6 +82,10 @@ export default {
         'scale-out': 'scale-out 150ms cubic-bezier(0.4, 0, 1, 1)',
         'toast-slide-in': 'toast-slide-in 250ms cubic-bezier(0.16, 1, 0.3, 1)',
         'toast-slide-out': 'toast-slide-out 200ms cubic-bezier(0.4, 0, 1, 1)',
+        'sheet-slide-in-left': 'sheet-slide-in-left 250ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'sheet-slide-out-left': 'sheet-slide-out-left 200ms cubic-bezier(0.4, 0, 1, 1)',
+        'sheet-slide-in-right': 'sheet-slide-in-right 250ms cubic-bezier(0.16, 1, 0.3, 1)',
+        'sheet-slide-out-right': 'sheet-slide-out-right 200ms cubic-bezier(0.4, 0, 1, 1)',
       },
     },
   },

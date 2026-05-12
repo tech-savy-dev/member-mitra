@@ -1,8 +1,15 @@
-// React hook exposing the authenticated user's session, profile, and gym.
-// Subscribes to supabase.auth.onAuthStateChange so the UI refreshes
-// automatically on sign-in / sign-out / token refresh.
+// Centralized auth state. <AuthProvider> performs ONE session+profile fetch
+// per app load and shares the resolved state through context, so every
+// useAuth() consumer (ProtectedRoute, DashboardPage, UserMenu, ...) sees
+// the same value without re-fetching or re-flicking through 'loading'.
 
-import { useEffect, useState } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import type { Gym, Profile } from '../types/models';
@@ -12,7 +19,9 @@ export type AuthState =
   | { status: 'unauthenticated' }
   | { status: 'authenticated'; user: User; profile: Profile; gym: Gym };
 
-export function useAuth(): AuthState {
+const AuthContext = createContext<AuthState | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: 'loading' });
 
   useEffect(() => {
@@ -33,8 +42,6 @@ export function useAuth(): AuthState {
       if (!mounted) return;
 
       if (error || !data || !data.gym) {
-        // Authenticated user whose profile/gym row vanished or RLS blocked it
-        // -- treat as unauthenticated so the UI re-prompts login.
         setState({ status: 'unauthenticated' });
         return;
       }
@@ -48,9 +55,12 @@ export function useAuth(): AuthState {
       });
     }
 
-    void supabase.auth.getSession().then(({ data }) => {
-      void syncFromSession(data.session?.user ?? null);
-    });
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => syncFromSession(data.session?.user ?? null))
+      .catch(() => {
+        if (mounted) setState({ status: 'unauthenticated' });
+      });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       void syncFromSession(session?.user ?? null);
@@ -62,5 +72,13 @@ export function useAuth(): AuthState {
     };
   }, []);
 
-  return state;
+  return <AuthContext.Provider value={state}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used inside <AuthProvider>');
+  }
+  return ctx;
 }

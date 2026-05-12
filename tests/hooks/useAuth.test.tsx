@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { Session, User } from '@supabase/supabase-js';
+import type React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type AuthCallback = (event: string, session: Session | null) => void;
@@ -21,7 +22,11 @@ vi.mock('../../src/lib/supabase', () => ({
   supabase: supabaseMock,
 }));
 
-import { useAuth } from '../../src/hooks/useAuth';
+import { AuthProvider, useAuth } from '../../src/hooks/useAuth';
+
+const wrapper = ({ children }: { children: React.ReactNode }) => (
+  <AuthProvider>{children}</AuthProvider>
+);
 
 function fakeUser(id = 'user-1', email = 'alice@example.com'): User {
   return { id, email, app_metadata: {}, user_metadata: {}, aud: 'authenticated', created_at: '' } as User;
@@ -83,7 +88,7 @@ afterEach(() => {
 describe('useAuth', () => {
   it('starts in loading state on first render', async () => {
     supabaseMock.auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
-    const { result } = renderHook(() => useAuth());
+    const { result } = renderHook(() => useAuth(), { wrapper });
     expect(result.current.status).toBe('loading');
     // Drain the pending getSession resolution so React's act() warning does not
     // leak into the next test.
@@ -92,7 +97,7 @@ describe('useAuth', () => {
 
   it('transitions to unauthenticated when there is no session', async () => {
     supabaseMock.auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
-    const { result } = renderHook(() => useAuth());
+    const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.status).toBe('unauthenticated'));
   });
 
@@ -104,7 +109,7 @@ describe('useAuth', () => {
     });
     setupProfileQuery({ data: fakeProfileRow(), error: null });
 
-    const { result } = renderHook(() => useAuth());
+    const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.status).toBe('authenticated'));
 
     if (result.current.status === 'authenticated') {
@@ -124,13 +129,13 @@ describe('useAuth', () => {
     });
     setupProfileQuery({ data: null, error: { message: 'permission denied' } });
 
-    const { result } = renderHook(() => useAuth());
+    const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.status).toBe('unauthenticated'));
   });
 
   it('updates state when onAuthStateChange fires with a new session', async () => {
     supabaseMock.auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
-    const { result } = renderHook(() => useAuth());
+    const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.status).toBe('unauthenticated'));
 
     setupProfileQuery({
@@ -167,7 +172,7 @@ describe('useAuth', () => {
     });
     setupProfileQuery({ data: fakeProfileRow(), error: null });
 
-    const { result } = renderHook(() => useAuth());
+    const { result } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.status).toBe('authenticated'));
 
     await act(async () => {
@@ -179,7 +184,7 @@ describe('useAuth', () => {
 
   it('unsubscribes from auth state changes on unmount', async () => {
     supabaseMock.auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
-    const { result, unmount } = renderHook(() => useAuth());
+    const { result, unmount } = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(result.current.status).toBe('unauthenticated'));
     unmount();
     expect(captured.unsubscribe).toHaveBeenCalledTimes(1);
