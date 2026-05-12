@@ -270,4 +270,26 @@ If even one is missing, the feature is NOT done.
 
 ---
 
+## 13. Design System
+
+Visual language, colors, typography, spacing, components, and the do's/don'ts list
+all live in **[docs/DESIGN.md](./docs/DESIGN.md)**. Read it before building any UI.
+
+Quick summary so you don't go off-pattern:
+
+- **Brand palette** — Indigo + Saffron (indigo-700 `#4338ca` primary, amber-500 `#f59e0b` accent, warm stone neutrals)
+- **Font** — Inter, weights 400/500/600 only
+- **Default radius** — 8 px on buttons + inputs, 12 px on cards, 16 px on modals
+- **Default shadow** — `shadow-sm` at rest, `shadow-lg` only on popovers/modals
+- **Spacing** — strict 4 / 8 px grid; no random padding values
+- **Icons** — Lucide React, 20 px default, `currentColor` only
+- **Motion** — 150–250 ms; Framer Motion only for dialogs / page transitions
+- **Dark mode** — first class via Tailwind `class` strategy
+- **Components** — primitives in `src/components/ui` built on Radix + cva; never inline a button or input style in a page
+
+If you find yourself reaching for a new color, font, radius, or layout: STOP, read
+`docs/DESIGN.md`, and update it in the same PR if a genuine new pattern is justified.
+
+---
+
 **End of CLAUDE.md. Always re-read this when starting work on a new task in this repo.**

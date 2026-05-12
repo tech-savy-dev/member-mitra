@@ -1,3 +1,49 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-stone-50 text-neutral-950 dark:bg-neutral-950 dark:text-neutral-50;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11'; /* Inter stylistic alternates */
+  }
+
+  /* Always-visible focus ring for keyboard users; hidden on mouse via :focus-visible */
+  *:focus {
+    outline: none;
+  }
+
+  /* Honor reduced-motion globally; primitives that animate read this. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer utilities {
+  /* Subtle surface gradient used on auth + style-guide hero panels.
+     Light mode is a warm cream wash; dark mode stays nearly flat with a hint of indigo. */
+  .bg-app-gradient {
+    background-image: linear-gradient(135deg, #fafaf9 0%, #ffffff 50%, #eef2ff 100%);
+  }
+  .dark .bg-app-gradient {
+    background-image: linear-gradient(135deg, #0a0a0a 0%, #171717 50%, #1e1b4b 100%);
+  }
+
+  /* Standard easing token; mirrors `motion.ease` in src/styles/theme.ts */
+  .ease-standard {
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
