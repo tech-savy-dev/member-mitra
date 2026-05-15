@@ -10,6 +10,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/src/types/database.ts"
 
+# npm spawns this script in a non-interactive shell that may miss ~/.local/bin.
+# Add it so the binary installed via curl/tar (not brew) is reachable.
+export PATH="$HOME/.local/bin:$PATH"
+
 if ! command -v supabase >/dev/null 2>&1; then
   echo "ERROR: 'supabase' not on PATH. Install via brew or download from" >&2
   echo "       https://github.com/supabase/cli/releases" >&2

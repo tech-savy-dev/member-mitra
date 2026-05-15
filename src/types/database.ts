@@ -58,6 +58,56 @@ export type Database = {
         }
         Relationships: []
       }
+      members: {
+        Row: {
+          created_at: string
+          current_expiry_date: string | null
+          email: string | null
+          gym_id: string
+          id: string
+          joined_on: string
+          name: string
+          phone: string
+          plan_id: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          current_expiry_date?: string | null
+          email?: string | null
+          gym_id: string
+          id?: string
+          joined_on?: string
+          name: string
+          phone: string
+          plan_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          current_expiry_date?: string | null
+          email?: string | null
+          gym_id?: string
+          id?: string
+          joined_on?: string
+          name?: string
+          phone?: string
+          plan_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "members_gym_id_fkey"
+            columns: ["gym_id"]
+            isOneToOne: false
+            referencedRelation: "gyms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           created_at: string

@@ -1,0 +1,10 @@
+node_modules
+dist
+build
+.git
+coverage
+.supabase
+playwright-report
+test-results
+package-lock.json
+tests/e2e/screenshots
