@@ -8,3 +8,9 @@ export type Gym = Database['public']['Tables']['gyms']['Row'];
 export type Profile = Database['public']['Tables']['profiles']['Row'];
 
 export type ProfileWithGym = Profile & { gym: Gym };
+
+export type Member = Database['public']['Tables']['members']['Row'];
+export type MemberInsert = Database['public']['Tables']['members']['Insert'];
+export type MemberUpdate = Database['public']['Tables']['members']['Update'];
+
+export type MemberStatus = 'active' | 'expired' | 'paused';
