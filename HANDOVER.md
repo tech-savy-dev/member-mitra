@@ -2,101 +2,105 @@
 
 ## Current Status
 
-**Step 2.4.4 complete (committed at `4612260`)** — Plan picker + server-side expiry math closes Build Order step 3.
+**Step 5.0 complete (committed at `08cd372`)** — Global schema + formatters catch-up satisfies the new CLAUDE.md §4 / §8 rules. No new product surface yet; this step paid down the rules-debt that blocks Dashboard work.
 
-Suite: typecheck 0 · vitest **275/275** · e2e **22/22** · rls **47/0**.
+Suite: typecheck 0 · vitest **286/286** (was 275) · e2e **22/22** · rls **47/0**.
 
 ### Commits since last handover
 
 ```
-4612260 feat(members): plan picker on form + plan column in list + e2e   # 2.4.4b
-59b44f2 feat(members): addDays + assignPlan/unassignPlan lib             # 2.4.4a
-f8d1123 docs: HANDOVER.md after step 2.4.3
-7867a10 feat(plans): list page UI + INR formatter + e2e flow             # 2.4.3b
-1043f81 feat(plans): PlanFormDialog + PlanDeleteDialog with 25 tests     # 2.4.3a
+08cd372 feat(schema): global gym country/currency + plans.price rename + formatters   # 5.0
+88f8b20 docs(rules): adopt token-optimization loop + global adapter rules             # CLAUDE.md
 ```
 
 ### What shipped this step
 
-**2.4.4a — Lib + date helper:**
-- `src/utils/date.ts` — new `addDays(date, days)` helper. Pure date math at UTC midnight (TZ-agnostic). Returns null for missing date, fractional days, or NaN so caller bugs surface early. 12 new unit tests covering month/year/leap-year boundaries and rejection cases.
-- `src/lib/members.ts` —
-  - New error code `plan_not_found` distinguishes "plan exists but RLS hides it / wrong gym" from `not_found` (member missing). The 0-row check on the plan SELECT is the lib-level companion to `enforce_member_plan_same_gym` from 2.4.1 — both close the same hole at different layers.
-  - `assignPlan(memberId, planId)` — reads member.joined_on and plan.duration_days in parallel via `Promise.all`, computes expiry via `addDays`, writes `plan_id + current_expiry_date` in a single update. **Does NOT touch joined_on** — callers that want to also change joined_on use `updateMember` directly (which is what `MemberFormDialog` does; `assignPlan` is the convenience entry point for programmatic callers — future bulk re-plan, "extend membership by 1 plan period", cron jobs).
-  - `unassignPlan(memberId)` — clears `plan_id` only. Leaves `current_expiry_date` intact to mirror the `ON DELETE SET NULL` semantics from `0005_plans.sql` (member keeps their remaining time even when their plan reference is dropped).
-- 12 new lib tests covering happy path, month-boundary expiry, member-not-found, plan-not-found, RLS forbidden, network rejection, and the unassign-keeps-expiry contract.
+**Migration `supabase/migrations/0006_global_schema.sql`:**
+- `gyms.country text not null default 'IN' check (country ~ '^[A-Z]{2}$')` — ISO 3166-1 alpha-2.
+- `gyms.currency text not null default 'INR' check (currency ~ '^[A-Z]{3}$')` — ISO 4217.
+- `alter table public.plans rename column price_inr to price` — the CHECK `price >= 0` constraint rides along with the column rename automatically (it was attached by name, not by predicate). Comment updated to drop the "INR rupees" specificity.
 
-**2.4.4b — UI integration:**
-- `src/components/members/MemberFormDialog.tsx` —
-  - New required prop `plans: Plan[]` (parent supplies it from its own list).
-  - Plan `<Select>` below the joined-on field. Disabled with an explicit "No plans yet — add one from the Plans page" hint when `plans` is empty.
-  - Live "Sets expiry to DD/MM/YYYY" preview using the same `addDays` helper assignPlan uses. Recomputes on every render — cheap, and avoids cache staleness if plans prop updates (e.g., another tab renamed a plan).
-  - Submit (create) sends `planId + currentExpiryDate` inline in the createMember call (one round trip, not two).
-  - Submit (edit) diff-patch logic:
-    - Plan changed → `patch.planId` + recomputed `currentExpiryDate`
-    - Joined-on changed while a plan is assigned → recomputed `currentExpiryDate`
-    - Plan cleared (`planId = ''`) → `patch.planId = null`, `currentExpiryDate` left intact
-- `src/pages/MembersPage.tsx` —
-  - `load()` now does `Promise.all([listMembers(), listPlans()])`. Single error path: if either fails, surface that error message (partial-failure UX isn't worth the complexity).
-  - `plansById` Map memoized for cheap O(1) lookup per row.
-  - Desktop table: new "Plan" column between Phone and Joined (plan name when assigned, italic "No plan" when not, italic "Unknown plan" when `plan_id` doesn't match — RLS hidden or stale).
-  - Mobile cards: plan rendered as a small indigo pill, with the expiry date alongside.
-- Tests: +6 new MemberFormDialog cases (select rendering, live preview, create-with-plan payload, edit diff-patch for assign/change-joined-on/clear), +4 new MembersPage cases (plan column, unknown-plan fallback, dialog gets plans prop, error state when listPlans fails). Also fixed a hidden integration leak: `MembersPage.test.tsx` was running unmocked `listPlans` against the real local Supabase — now explicitly mocked.
-- `tests/e2e/members-flow.spec.ts` — new third test "assigning a plan computes the expiry and shows plan name in the list". Computes `istTodayPlusDays(30)` to assert the exact expected expiry. E2e count: 22 (was 21).
+**`src/utils/formatters.ts` (replaces `src/utils/currency.ts`):**
+- `formatCurrency(amount, currencyCode)` — INR uses `en-IN` locale (lakh grouping: `₹1,00,000` not `₹100,000`); unknown currencies fall back to `en-US`. Formatters cached per `locale|code` so the `Intl.NumberFormat` constructor isn't re-run for every row.
+- `getCurrencySymbol(currencyCode)` — uses `formatToParts` on the same cached formatter so the symbol used in input labels stays in lockstep with the symbol in formatted output. Falls back to the raw code if the runtime doesn't surface a symbol part.
+- `formatPhone(number, countryCode)` — IN renders `+91 XXXXX XXXXX` (5+5 grouping). Accepts both E.164 (`+919820014523`) and raw 10-digit input. **Returns the input unchanged when the digit count is wrong** so bad data surfaces in the UI instead of being silently truncated. Unknown country codes return the input unchanged.
+- Deliberately did NOT add `toE164`. Not used by any caller yet; YAGNI.
+
+**`src/lib/plans.ts`:**
+- `CreatePlanInput.priceInr` → `price`. `UpdatePlanPatch.priceInr` → `price`. Validator message dropped the word "rupees".
+- Insert/update column writes target `price`.
+
+**UI threading:**
+- `PlanFormDialog` gained a required `currencyCode: string` prop. Used for the input label (`Price (${getCurrencySymbol(currencyCode)})`) and for the success-toast description (`formatCurrency(result.data.price, currencyCode)`). No `₹` literal remains.
+- `PlansPage` reads `auth.gym.currency` once at the top of the render, threads it into both `PlanFormDialog` instances and into `PlansListBody`. `PlansListBody` got a matching `currencyCode` prop. List cells use `formatCurrency(p.price, currencyCode)`.
+- `MemberFormDialog` was untouched — it never rendered currency to begin with (only plan name + duration), so the HANDOVER's "Update MemberFormDialog to use formatCurrency" item was a no-op.
+
+**Tests:**
+- `src/types/database.ts` regenerated via `npm run gen:types` (gyms now has country/currency, plans uses `price`).
+- `tests/utils/formatters.test.ts` — 16 cases covering INR lakh/crore grouping, free-trial zero, non-finite input, USD fallback, case-insensitive currency codes, symbol extraction, and phone formatting edge cases (wrong digit count returns input unchanged, unknown country pass-through, empty input).
+- `tests/lib/plans.test.ts` and `tests/components/plans/PlanFormDialog.test.tsx` — renamed `priceInr` → `price` and `price_inr` → `price`. PlanFormDialog test renders all 4 helper functions now pass `currencyCode="INR"`.
+- Gym fixtures in `PlansPage.test.tsx`, `MembersPage.test.tsx`, `DashboardPage.test.tsx` got `country: 'IN'` and `currency: 'INR'` so the regenerated `Gym` row type is satisfied without the `as AuthState` cast quietly masking missing fields.
+- `tests/rls.sql` — all `price_inr` column references renamed to `price`. The two test names in §22 still mention "price_inr" in their notices but that's commentary, not column reference.
 
 ## Next Steps
 
-**Step 3 is fully shipped.** Build Order moves to **Step 4 — Dashboard wiring**.
-
-CLAUDE.md §12 step 4: "Dashboard: active members, expiring in 7 days, monthly revenue". The current `DashboardPage` has all four KPI tiles but only "Active members" is wired (Step 2.3); the rest are `0` placeholders.
+Build Order moves to **Step 5.1 — Dashboard KPIs & Recharts**. The schema + utilities groundwork from 5.0 is in place.
 
 Recommended sub-steps:
 
-1. **Step 4.1 — "Expiring this week" KPI.** Cheap to wire from members data:
-   - `src/utils/members.ts` — add `isExpiringInDays(member, days, todayIST)` predicate. Use `daysFromToday(member.current_expiry_date)` so the math stays IST-correct. "Expiring this week" = `0 <= days <= 7`. Members with `status = 'paused'` or with `null` expiry don't count.
-   - `src/pages/DashboardPage.tsx` — compute the count alongside the existing `computeMemberStatus` pass; populate the second KPI tile.
-   - Tests: extend `tests/utils/members.test.ts` (~4 cases for boundary days, paused, null expiry) + `tests/pages/DashboardPage.test.tsx` (~2 cases).
-   - E2e: extend `members-flow.spec.ts` (or a new `dashboard-flow.spec.ts`) — create a member with expiry in 3 days, assert the dashboard tile reads "1".
+1. **Step 5.1a — Members predicate + DashboardPage KPI tiles:**
+   - `src/utils/members.ts` already has some helpers (see what's there before adding). Add `isExpiringInDays(member, days, todayIST)` predicate — pure function, no React deps, easy to unit-test exhaustively (today IST, tomorrow IST, last day, day-after, NULL expiry, paused/expired statuses).
+   - `src/pages/DashboardPage.tsx` — replace the existing placeholder copy with two live tiles: "Active members" (count where status='active' AND current_expiry_date > today IST) and "Expiring this week" (next 7 days). Both should hit `listMembers()` once and derive locally — no separate queries.
+   - Loading skeleton + empty state ("Add your first member to see KPIs") + error state, mirroring `PlansPage`/`MembersPage`.
 
-2. **Step 4.2 — "Active members trend / recent activity" hint copy.** Tiny win — replace the static descriptions on the first two KPIs with something derived from the loaded data ("3 added this week", "+2 vs last week"). Optional polish; skip if it's premature.
+2. **Step 5.1b — Recharts integration:**
+   - `npm install recharts` (and update bundle-size note in CLAUDE.md §9 if it pushes near the 200 KB limit — Recharts is ~90 KB gzipped, worth measuring).
+   - Member Growth line chart: x-axis = month (last 6), y-axis = cumulative members. Derive from `members[].joined_on`.
+   - Payment Method pie chart: placeholder data until Step 7 lands (note clearly in code + a TODO comment with the step number).
+   - Mobile (375 px) responsive — Recharts `<ResponsiveContainer>`.
 
-3. **Defer "Monthly revenue" and "Pending payments" KPIs until Step 6** (payments table doesn't exist yet — placeholders stay).
+3. **Step 5.1c — E2E for the dashboard:**
+   - New `tests/e2e/dashboard-flow.spec.ts`: signup → add 2 members (one expiring, one not) → dashboard shows tiles with correct counts → charts render without console errors.
 
-Stop after each sub-step for review.
+Stop after each sub-step for review and overwrite this HANDOVER.md.
 
-## Patterns to Reuse (validated through 2.4.4)
+## Patterns to Reuse (validated through 5.0)
 
 1. **Discriminated-union dialog** — `MemberFormDialog`, `PlanFormDialog`. Defined-keys-only patch on edit; no-change short-circuit.
-2. **Live preview from form state** (new in 2.4.4b) — derive a preview value on every render using the same helper the submit uses. Cheap and stays in sync; avoids any state coupling between the preview and the submit logic.
+2. **Live preview from form state** — derive a preview value on every render using the same helper the submit uses (`MemberFormDialog` plan expiry).
 3. **Quick-pick chip row** — `PlanFormDialog`. Reuse for any form where common values dominate.
 4. **Mocking `useToast`** — partial-mock `../../src/components/ui` so other primitives still render natively in JSDOM.
 5. **`vi.useFakeTimers({ toFake: ['Date'] })`** — fakes Date only so `waitFor`'s setTimeout polling still works.
 6. **Radix interactions in JSDOM tests** — `userEvent.setup()` for pointer events.
 7. **RLS pattern for new tables** — enable + force RLS, then 4 policies all gated on `gym_id = public.current_gym_id()`.
-8. **Cross-gym FK defense** — `enforce_member_plan_same_gym`-style trigger when a new FK could be guessed across tenants. Future FKs (`payments.member_id`, `payments.plan_id`) should copy this shape.
-9. **Two-layer cross-tenant defense** (validated in 2.4.4a) — for any lib operation that takes both a member id and a "related thing" id (plan, future: invoice, reminder), the lib should SELECT the related thing first (RLS hides cross-gym rows) AND the DB should have a BEFORE trigger as backstop. The lib's 0-row check → `plan_not_found` is the friendly UX; the trigger is the integrity guarantee.
-10. **Lib pattern** — camelCase input → snake_case row, validate at boundary, defined-keys-only update, `count: 'exact'` delete, exhaustive `mapPostgresError`.
-11. **List page pattern** — `ListState` discriminated union; optimistic mutators (`handleCreated` prepends, `handleUpdated` maps, `handleDeleted` filters); single error path on parallel loads (`Promise.all` + first-failure wins).
-12. **E2e isolation against local Supabase** — RUN_ID-suffixed emails, gym names, plan names, member phones. Two browser contexts for cross-tenant assertions. Per-context `attachConsoleSpy` asserts zero console errors/warnings.
-13. **Test hygiene: mock every lib the page touches** (lesson from 2.4.4b) — when adding a new lib dependency to a page, audit existing page tests for unmocked imports that might silently hit the real local Supabase. Symptom: tests pass but only because RLS returns `[]` for anonymous reads.
+8. **Cross-gym FK defense** — `enforce_member_plan_same_gym`-style trigger.
+9. **Two-layer cross-tenant defense** — SELECT the related thing first AND use a BEFORE trigger backstop.
+10. **Lib pattern** — camelCase input → snake_case row, validate at boundary.
+11. **List page pattern** — optimistic mutators; single error path on parallel loads.
+12. **E2e isolation against local Supabase** — RUN_ID-suffixed emails, gym names.
+13. **Test hygiene: mock every lib the page touches.**
+14. **Global formatters threaded via props (new in 5.0)** — UI components take `currencyCode` (and later `countryCode`) as required props. Pages read `auth.gym.currency` once and thread it. No utility reaches into auth context directly — keeps utils pure and testable.
+15. **Column rename → regenerate types (new in 5.0)** — after any migration that adds/renames columns, run `npm run gen:types` immediately so TS catches stale references on the very next `npm test`.
 
 ## Known Open Items (Not Blocking)
 
-- `<Table>` primitive lacks the `mobile="cards"` prop that DESIGN.md §9 claims. We hand-roll the mobile card list in both `MembersPage` and `PlansPage`. Defer until later UI passes.
-- Legacy `src/components/Field.tsx` is still used by the auth pages. Polish; not in scope until Step 9.
-- Dashboard KPIs 2–4 status: "Expiring this week" is Step 4.1's target; "Monthly revenue" + "Pending payments" wait for Step 6.
-- `price_inr` is integer rupees, not paise. Razorpay payment lib in Step 6 multiplies by 100.
-- `assignPlan` and `unassignPlan` are in the lib but **not yet used by any UI code** — the form does its own math inline. They're reserved for programmatic use. If/when they go unused for several more steps, consider removing them or moving them to a future `src/lib/admin.ts`.
-- `CLAUDE.md` has uncommitted local changes (an "AGENT OPERATING INSTRUCTIONS" prelude). Not from this work — left untouched in the working tree.
+- `<Table>` primitive lacks the `mobile="cards"` prop that DESIGN.md §9 claims. Defer until later UI passes.
+- Legacy `src/components/Field.tsx` is still used by the auth pages. Polish; not in scope until Step 12.
+- `assignPlan` and `unassignPlan` in `src/lib/members.ts` are still not used by any UI code. Reserved for programmatic use (cron jobs/migrations). Their tests still pass with the renamed `price` column because they don't touch price at all.
+- `formatPhone` is in the utility library but no caller threads it yet — wire it into the MembersPage row rendering when polish lands in Step 12 (or sooner if dashboards display phone). Currently members.phone is rendered raw E.164.
+- gyms.currency/country still default-on-insert; no signup-flow UI exposes them yet. Multi-currency onboarding is a Step 13 (multi-gym signup) concern.
 
 ## Context Pointers (open in order on resume)
 
 1. **`HANDOVER.md` + `CLAUDE.md`** — workflow + project rules.
-2. **`src/pages/DashboardPage.tsx`** + **`tests/pages/DashboardPage.test.tsx`** — Step 4.1's primary edit target. The existing "Active members" tile is the reference shape.
-3. **`src/utils/members.ts`** + **`tests/utils/members.test.ts`** — extend with `isExpiringInDays`. Look at `computeMemberStatus` for the existing pattern.
-4. **`src/utils/date.ts`** — use `daysFromToday` (already there) so expiry math stays IST-correct.
-5. **`docs/DESIGN.md`** — only if adding new visual primitives to the dashboard.
+2. **`src/pages/DashboardPage.tsx`** — Step 5.1 primary edit target.
+3. **`src/utils/members.ts`** — where `isExpiringInDays` belongs.
+4. **`src/lib/members.ts`** — `listMembers` already returns everything needed for the KPI math; no new lib calls required.
+5. **`tests/pages/DashboardPage.test.tsx`** — existing test scaffold to extend.
+6. **`tests/utils/members.test.ts`** — existing predicate-test pattern to extend.
+7. **`src/utils/formatters.ts`** — for when the dashboard renders revenue (`formatCurrency(total, auth.gym.currency)`).
 
 ## Open Decisions
 
-- **assignPlan vs. form-inline computation.** Both paths use `addDays`. The form's inline path is one round trip (vs. assignPlan's two), and supports updating joined_on + plan_id simultaneously. assignPlan exists for callers that don't have plans pre-loaded (cron jobs, future bulk ops). If we ever build a "Renew membership" button on a member detail page, that's a natural assignPlan caller — single click, no form, lib handles the math.
+- **Recharts vs. Visx vs. hand-rolled SVG.** Build Order step 5 says Recharts. Default to that; only reconsider if the bundle-size budget tightens. If Recharts pushes us past 200 KB gzipped, evaluate dynamic-import (`React.lazy`) so the dashboard chunk loads only on /dashboard, not on every page.
+- **Where to compute "expiring in 7 days" — client or DB?** v1 client-side is fine (single `listMembers()` call, JS predicate). The DB-side view becomes worth it once a single gym has 10k+ members. Note this as a Step 6 (reminder cron) concern.
