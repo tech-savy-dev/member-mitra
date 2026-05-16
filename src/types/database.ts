@@ -106,6 +106,51 @@ export type Database = {
             referencedRelation: "gyms"
             referencedColumns: ["id"]
           },
+          {
+            foreignKeyName: "members_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      plans: {
+        Row: {
+          created_at: string
+          duration_days: number
+          gym_id: string
+          id: string
+          name: string
+          price_inr: number
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          duration_days: number
+          gym_id: string
+          id?: string
+          name: string
+          price_inr: number
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          duration_days?: number
+          gym_id?: string
+          id?: string
+          name?: string
+          price_inr?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "plans_gym_id_fkey"
+            columns: ["gym_id"]
+            isOneToOne: false
+            referencedRelation: "gyms"
+            referencedColumns: ["id"]
+          },
         ]
       }
       profiles: {

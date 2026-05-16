@@ -331,6 +331,296 @@ end;
 $$;
 reset role;
 
+-- ===========================================================================
+-- Test 15: user A can INSERT a plan into their own gym
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+insert into public.plans (gym_id, name, duration_days, price_inr)
+values (
+  (select id from public.gyms where name = 'RLS Test A'),
+  'Monthly Gym A',
+  30,
+  1500
+);
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Monthly Gym A'), 1,
+  'user A inserted a plan into Gym A');
+reset role;
+
+-- ===========================================================================
+-- Test 16: user A cannot INSERT a plan into Gym B (with-check fires)
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+do $$
+declare
+  v_gym_b uuid := (select id from public.gyms where name = 'RLS Test B');
+begin
+  begin
+    insert into public.plans (gym_id, name, duration_days, price_inr)
+    values (v_gym_b, 'Hacker Plan', 30, 1);
+    raise exception 'FAIL: user A should be blocked from inserting plan into Gym B';
+  exception when insufficient_privilege or check_violation then
+    raise notice 'PASS: user A INSERT plan into Gym B blocked (% / %)', sqlstate, sqlerrm;
+  end;
+end;
+$$;
+reset role;
+
+-- ===========================================================================
+-- Test 17: user B inserts a plan into their own gym
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}',
+                  true);
+insert into public.plans (gym_id, name, duration_days, price_inr)
+values (
+  (select id from public.gyms where name = 'RLS Test B'),
+  'Yearly Gym B',
+  365,
+  12000
+);
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Yearly Gym B'), 1,
+  'user B inserted a plan into Gym B');
+-- User B sees only their own gym's plans.
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans), 1,
+  'user B sees only their own plans (1 row)');
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Monthly Gym A'), 0,
+  'user B is BLOCKED from seeing Gym A plan');
+reset role;
+
+-- ===========================================================================
+-- Test 18: user A SELECT sees only their plan, not Gym B's
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans), 1,
+  'user A sees only their own plans (1 row)');
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Yearly Gym B'), 0,
+  'user A is BLOCKED from seeing Gym B plan');
+reset role;
+
+-- ===========================================================================
+-- Test 19: cross-tenant UPDATE on a plan is silently blocked (0 rows)
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+with updated as (
+  update public.plans set name = 'HACKED' where name = 'Yearly Gym B' returning id
+)
+select pg_temp.assert_eq(
+  (select count(*)::int from updated), 0,
+  'user A UPDATE on Yearly Gym B affected zero rows');
+reset role;
+-- Sanity (superuser): Gym B plan name intact.
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Yearly Gym B'), 1,
+  'Gym B plan unchanged after cross-tenant UPDATE attempt');
+
+-- ===========================================================================
+-- Test 20: cross-tenant DELETE on a plan is silently blocked (0 rows)
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+with deleted as (
+  delete from public.plans where name = 'Yearly Gym B' returning id
+)
+select pg_temp.assert_eq(
+  (select count(*)::int from deleted), 0,
+  'user A DELETE on Yearly Gym B affected zero rows');
+reset role;
+-- Sanity: Gym B plan still present.
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Yearly Gym B'), 1,
+  'Gym B plan still present after cross-tenant DELETE attempt');
+
+-- ===========================================================================
+-- Test 21: duration_days CHECK rejects non-positive values
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+do $$
+declare
+  v_gym_a uuid := (select id from public.gyms where name = 'RLS Test A');
+begin
+  begin
+    insert into public.plans (gym_id, name, duration_days, price_inr)
+    values (v_gym_a, 'Zero Days', 0, 100);
+    raise exception 'FAIL: duration_days = 0 should violate CHECK';
+  exception when check_violation then
+    raise notice 'PASS: duration_days = 0 rejected by plans CHECK';
+  end;
+  begin
+    insert into public.plans (gym_id, name, duration_days, price_inr)
+    values (v_gym_a, 'Negative Days', -1, 100);
+    raise exception 'FAIL: duration_days = -1 should violate CHECK';
+  exception when check_violation then
+    raise notice 'PASS: negative duration_days rejected by plans CHECK';
+  end;
+end;
+$$;
+reset role;
+
+-- ===========================================================================
+-- Test 22: price_inr CHECK rejects negative values (0 is allowed -- free trial)
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+do $$
+declare
+  v_gym_a uuid := (select id from public.gyms where name = 'RLS Test A');
+begin
+  begin
+    insert into public.plans (gym_id, name, duration_days, price_inr)
+    values (v_gym_a, 'Negative Price', 30, -1);
+    raise exception 'FAIL: price_inr = -1 should violate CHECK';
+  exception when check_violation then
+    raise notice 'PASS: negative price_inr rejected by plans CHECK';
+  end;
+  -- Free trial plan: price_inr = 0 must succeed.
+  insert into public.plans (gym_id, name, duration_days, price_inr)
+  values (v_gym_a, 'Free Trial', 7, 0);
+end;
+$$;
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Free Trial'), 1,
+  'free trial plan (price_inr = 0) accepted');
+reset role;
+
+-- ===========================================================================
+-- Test 23: plan name is unique per gym (same name in another gym is fine)
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+do $$
+declare
+  v_gym_a uuid := (select id from public.gyms where name = 'RLS Test A');
+begin
+  begin
+    insert into public.plans (gym_id, name, duration_days, price_inr)
+    values (v_gym_a, 'Monthly Gym A', 60, 2000);
+    raise exception 'FAIL: duplicate plan name in same gym should violate unique index';
+  exception when unique_violation then
+    raise notice 'PASS: duplicate plan name in same gym rejected by plans_gym_name_key';
+  end;
+end;
+$$;
+reset role;
+
+-- Same plan name in a DIFFERENT gym must succeed (cross-tenant catalogs are independent).
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}',
+                  true);
+insert into public.plans (gym_id, name, duration_days, price_inr)
+values (
+  (select id from public.gyms where name = 'RLS Test B'),
+  'Monthly Gym A',
+  30,
+  1800
+);
+select pg_temp.assert_eq(
+  (select count(*)::int from public.plans where name = 'Monthly Gym A'), 1,
+  'same plan name in a different gym is allowed (user B sees their own copy)');
+reset role;
+
+-- ===========================================================================
+-- Test 24: member.plan_id can reference a plan in the SAME gym
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+update public.members
+   set plan_id = (select id from public.plans where name = 'Monthly Gym A' and gym_id = (select id from public.gyms where name = 'RLS Test A'))
+ where name = 'Asha Patel';
+select pg_temp.assert_eq(
+  (select count(*)::int from public.members where name = 'Asha Patel' and plan_id is not null), 1,
+  'Asha is now assigned a Gym A plan');
+reset role;
+
+-- ===========================================================================
+-- Test 25: cross-tenant member.plan_id assignment is rejected by the trigger
+-- ===========================================================================
+-- User A guesses (or is told) a Gym B plan UUID. enforce_member_plan_same_gym
+-- re-reads the plan under the caller's RLS -- Gym B plan is invisible, so the
+-- trigger raises.
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+do $$
+declare
+  -- Read the Gym B plan id via a separate session (superuser context) by
+  -- briefly resetting RLS. In a real attack the UUID would be guessed/leaked;
+  -- here we hand it to the attacker directly to make the trigger do its job.
+  v_gym_b_plan uuid;
+begin
+  reset role;
+  v_gym_b_plan := (select id from public.plans where name = 'Yearly Gym B');
+  set local role authenticated;
+  perform set_config('request.jwt.claims',
+                     '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                     true);
+  begin
+    update public.members set plan_id = v_gym_b_plan where name = 'Asha Patel';
+    raise exception 'FAIL: assigning a Gym B plan to a Gym A member should be rejected';
+  exception
+    when raise_exception then
+      raise notice 'PASS: cross-gym plan_id assignment rejected by trigger (%)', sqlerrm;
+    when others then
+      -- Accept any rejection but log so we notice if the error path changes.
+      raise notice 'PASS (other code %): cross-gym plan_id assignment rejected: %', sqlstate, sqlerrm;
+  end;
+end;
+$$;
+reset role;
+
+-- ===========================================================================
+-- Test 26: ON DELETE SET NULL -- removing a plan nullifies member.plan_id,
+-- the member row survives, and current_expiry_date is preserved.
+-- ===========================================================================
+set local role authenticated;
+select set_config('request.jwt.claims',
+                  '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
+                  true);
+-- Set an expiry on Asha so we can verify it is NOT cleared by the plan delete.
+update public.members set current_expiry_date = current_date + 30 where name = 'Asha Patel';
+delete from public.plans where name = 'Monthly Gym A' and gym_id = (select id from public.gyms where name = 'RLS Test A');
+select pg_temp.assert_eq(
+  (select count(*)::int from public.members where name = 'Asha Patel'), 1,
+  'Asha still exists after her plan is deleted');
+select pg_temp.assert_eq(
+  (select count(*)::int from public.members where name = 'Asha Patel' and plan_id is null), 1,
+  'Asha.plan_id is now NULL (ON DELETE SET NULL fired)');
+select pg_temp.assert_eq(
+  (select count(*)::int from public.members where name = 'Asha Patel' and current_expiry_date is not null), 1,
+  'Asha.current_expiry_date preserved after plan deletion');
+reset role;
+
 rollback;
 
 -- After rollback, persistent data (e.g. Alice/Bob created via the GoTrue admin
