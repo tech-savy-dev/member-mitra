@@ -1,6 +1,32 @@
 # CLAUDE.md — MemberMitra
 
-This file gives you (Claude Code) the context, rules, and guardrails to follow whenever you work on this codebase. **Read this fully before writing any code.** Re-read it when starting a new task.
+## 0. AGENT OPERATING INSTRUCTIONS (TOKEN OPTIMIZATION WORKFLOW)
+
+You are operating in an autonomous environment. To keep the context window small and save tokens/costs, you MUST operate in a strict checkpointing system using loop mode. Follow this exact sequence for every task:
+
+### 1. STARTUP: The "Resume" Trigger
+Whenever the user types "Resume from handover /loop", your FIRST actions must be:
+1. Read `HANDOVER.md` to identify the immediate task and target files.
+2. Only open/read the specific codebase files mentioned in the `HANDOVER.md` context. Do NOT read the whole repository.
+
+### 2. EXECUTION
+- Work autonomously on the **Next Step** defined in `HANDOVER.md` based on the Build Order below.
+- You must write tests, check for errors, and ensure the task is fully complete according to the project rules. Fix errors autonomously within your loop.
+- **CRITICAL:** Complete ONLY the current logical step. Do not bleed into the next feature to prevent token bloat.
+
+### 3. CHECKPOINT: Update Handover
+Once the step is fully complete, you must STOP building. Overwrite `HANDOVER.md` with this exact structure:
+- **Completed:** [Brief summary of what was just built/tested]
+- **Next Step:** [The exact next item from the Build Order]
+- **Context Files:** [List of specific file paths needed for the Next Step]
+
+### 4. EXIT: Forced Token Optimization
+After saving `HANDOVER.md`, you must gracefully exit your loop and output this EXACT message to the user:
+
+> 🛑 **Step Complete & State Saved.** 
+> I have updated `HANDOVER.md`. To maintain token efficiency, please:
+> 1. Type `/clear` to wipe this session's memory.
+> 2. Then type: **`Resume from handover /loop`** to autonomously start the next step.
 
 ---
 
@@ -16,8 +42,11 @@ This file gives you (Claude Code) the context, rules, and guardrails to follow w
 1. Track gym members and their membership expiry dates
 2. Send automatic WhatsApp reminders before membership expires
 3. Generate Razorpay payment links and send via WhatsApp
-4. Show owner a dashboard: active members, expiring this week, monthly revenue
+4. Dashboard UI & Analytics: Active members stats, expiring in 7 days list, plus Recharts visualizations
 5. Each gym is a separate tenant — they only see their own data
+6. Bulk import members via CSV/Excel to allow seamless onboarding without manual data entry
+7. Offline Cash handling: Mark as cash paid + send WhatsApp digital receipt
+8. Owner's Daily Summary: End-of-day WhatsApp report cron job to gym owner
 
 ### What it is NOT (do not build these without explicit instruction)
 
@@ -35,6 +64,7 @@ This file gives you (Claude Code) the context, rules, and guardrails to follow w
 | ----------- | ------------------------------------------------- | --------------------------------------- |
 | Frontend    | React + Vite                                      | Fast, simple, mobile-friendly           |
 | Styling     | Tailwind CSS                                      | Speed of development                    |
+| Charts      | Recharts                                          | Lightweight, responsive React charts    |
 | PWA         | vite-plugin-pwa                                   | Installable on mobile home screen       |
 | Backend/DB  | Supabase (Postgres + Auth + Row Level Security)   | Multi-tenant out of the box             |
 | Payments    | Razorpay (payment links API)                      | India-first, UPI support                |
@@ -51,6 +81,7 @@ This file gives you (Claude Code) the context, rules, and guardrails to follow w
 ### 3.1 Multi-Tenant Isolation
 
 - Every table that holds gym data MUST have a `gym_id` (UUID) column
+- **CRITICAL:** You MUST add a database index to the `gym_id` column on EVERY table to ensure queries remain blazing fast (0.01s) even with hundreds of thousands of rows.
 - Every query MUST filter by the logged-in user's `gym_id`
 - Use Supabase **Row Level Security (RLS) policies** — never rely only on frontend filtering
 - A gym owner of Gym A must NEVER be able to read or write data of Gym B, even via API tampering
@@ -62,7 +93,9 @@ This file gives you (Claude Code) the context, rules, and guardrails to follow w
 /src
   /components       # Reusable UI components
   /pages            # Route-level pages
-  /lib              # Supabase client, Razorpay client, WhatsApp client
+  /lib              # External APIs isolated using the Adapter Pattern
+    /payments       # e.g., razorpay.ts (easy to add stripe.ts later)
+    /messaging      # e.g., whatsapp.ts (easy to add sms.ts later)
   /hooks            # Custom React hooks
   /utils            # Pure helper functions (date math, formatting)
   /types            # TypeScript types
@@ -71,6 +104,7 @@ This file gives you (Claude Code) the context, rules, and guardrails to follow w
   /functions        # Edge functions (reminder cron, payment webhook)
 /tests              # All tests live here
 ```
+
 
 ### 3.3 Code Style
 
@@ -87,7 +121,7 @@ This file gives you (Claude Code) the context, rules, and guardrails to follow w
 
 ```sql
 -- Each gym is a tenant
-gyms (id UUID, name, owner_email, created_at, plan_type)
+gyms (id UUID, name, owner_email, created_at, plan_type, country DEFAULT 'IN', currency DEFAULT 'INR')
 
 -- Gym owner login mapped to a gym
 profiles (id UUID = auth.uid, gym_id UUID, full_name, role)
@@ -96,10 +130,10 @@ profiles (id UUID = auth.uid, gym_id UUID, full_name, role)
 members (id UUID, gym_id UUID, name, phone, email, joined_on, plan_id, current_expiry_date, status)
 
 -- Membership plans (Monthly, Quarterly, Yearly etc.)
-plans (id UUID, gym_id UUID, name, duration_days, price_inr)
+plans (id UUID, gym_id UUID, name, duration_days, price)
 
 -- Payment records
-payments (id UUID, gym_id UUID, member_id UUID, amount_inr, razorpay_payment_id, paid_on, plan_id)
+payments (id UUID, gym_id UUID, member_id UUID, amount, payment_gateway_id, paid_on, plan_id)
 
 -- WhatsApp message log (for debugging and audit)
 message_log (id UUID, gym_id UUID, member_id UUID, type, status, sent_at, error)
@@ -204,13 +238,13 @@ If a feature genuinely cannot be tested (e.g., the API requires real credentials
 
 ---
 
-## 8. India-Specific Rules
+## 8. Regional & Localization Rules (India First, but Future-Proof)
 
-- Phone numbers: store as `+91XXXXXXXXXX` (E.164 format), validate length is exactly 13
-- Currency: always INR, display as `₹1,234` (Indian number formatting with commas at lakh/crore)
-- Dates: store UTC, display as DD/MM/YYYY, IST timezone
-- GST: invoice generation must allow GST number field (optional in v1)
-- WhatsApp templates must be approved through Meta Business — keep template IDs in env config, never hardcode
+- **Do NOT hardcode currency symbols or country codes in the UI.**
+- **Currency:** Default to INR (`₹`) for V1, but you MUST use a utility function like `formatCurrency(amount, currencyCode)` everywhere in the app.
+- **Phone Numbers:** Default to `+91` for V1, but use a utility function like `formatPhone(number, countryCode)` and store all numbers in E.164 format.
+- **Dates:** Store everything in UTC. Display in the gym's local timezone (default to IST/Asia/Kolkata for V1) using a helper function.
+- **Adapters:** Payments and Messaging MUST be abstracted. The UI components should call generic functions like `generatePaymentLink()` or `sendMessage()`, NOT Razorpay or AiSensy specific methods directly.
 
 ---
 
@@ -253,23 +287,6 @@ If even one is missing, the feature is NOT done.
 
 ---
 
-## 12. Build Order (Follow This Sequence)
-
-1. Project scaffold + Supabase setup + auth (signup/login for gym owner)
-2. Members table + add/edit/delete member UI
-3. Plans table + assign plan to member with expiry date calculation
-4. Dashboard: active members, expiring in 7 days, monthly revenue
-5. WhatsApp reminder edge function (runs daily via pg_cron)
-6. Razorpay payment link generation + send via WhatsApp
-7. Razorpay webhook to mark payment as received and extend membership
-8. PWA setup (manifest, service worker, install prompt)
-9. Polish, mobile testing, error handling
-10. Multi-gym signup flow for onboarding new clients
-
-**Do not jump ahead. Each step must hit Definition of Done before moving on.**
-
----
-
 ## 13. Design System
 
 Visual language, colors, typography, spacing, components, and the do's/don'ts list
@@ -289,6 +306,26 @@ Quick summary so you don't go off-pattern:
 
 If you find yourself reaching for a new color, font, radius, or layout: STOP, read
 `docs/DESIGN.md`, and update it in the same PR if a genuine new pattern is justified.
+
+---
+
+## 12. Build Order (Follow This Sequence)
+
+1. Project scaffold + Supabase setup + auth (signup/login for gym owner)
+2. Members table + add/edit/delete member UI
+3. Bulk Import feature: React dropzone + CSV/Excel parsing. MUST include 'current_expiry_date' in the CSV template so WhatsApp reminders work immediately for migrated gyms. Ignore historical payments for V1.
+4. Plans table + assign plan to member with expiry date calculation
+5. Dashboard UI & Analytics: Active members stats, expiring in 7 days list, plus Recharts visualizations (Monthly Revenue Bar Chart, Member Growth Line Chart, Payment Method Pie Chart).
+6. WhatsApp reminder edge function (runs daily via pg_cron) — CRITICAL: You must implement batching logic (e.g., process and send 50 messages at a time) so the server does not time out at scale.
+7. Razorpay payment link generation + send via WhatsApp
+8. Razorpay webhook to mark payment as received and extend membership
+9. Offline Cash handling: Mark as cash paid + send WhatsApp digital receipt
+10. Owner's Daily Summary: End-of-day WhatsApp report cron job to gym owner
+11. PWA setup (manifest, service worker, install prompt)
+12. Polish, mobile testing, error handling
+13. Multi-gym signup flow for onboarding new clients
+
+**Do not jump ahead. Each step must hit Definition of Done before moving on.**
 
 ---
 
