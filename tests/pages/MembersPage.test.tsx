@@ -74,6 +74,8 @@ function authenticated(): AuthState {
       name: 'Iron Temple',
       owner_email: 'a@b',
       plan_type: 'free',
+      country: 'IN',
+      currency: 'INR',
       created_at: '',
     },
   } as AuthState;
@@ -102,7 +104,7 @@ function makePlan(overrides: Partial<Plan>): Plan {
     gym_id: 'g1',
     name: 'Monthly',
     duration_days: 30,
-    price_inr: 1500,
+    price: 1500,
     created_at: '2026-05-15T00:00:00Z',
     updated_at: '2026-05-15T00:00:00Z',
     ...overrides,

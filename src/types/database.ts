@@ -36,21 +36,27 @@ export type Database = {
     Tables: {
       gyms: {
         Row: {
+          country: string
           created_at: string
+          currency: string
           id: string
           name: string
           owner_email: string
           plan_type: string
         }
         Insert: {
+          country?: string
           created_at?: string
+          currency?: string
           id?: string
           name: string
           owner_email: string
           plan_type?: string
         }
         Update: {
+          country?: string
           created_at?: string
+          currency?: string
           id?: string
           name?: string
           owner_email?: string
@@ -122,7 +128,7 @@ export type Database = {
           gym_id: string
           id: string
           name: string
-          price_inr: number
+          price: number
           updated_at: string
         }
         Insert: {
@@ -131,7 +137,7 @@ export type Database = {
           gym_id: string
           id?: string
           name: string
-          price_inr: number
+          price: number
           updated_at?: string
         }
         Update: {
@@ -140,7 +146,7 @@ export type Database = {
           gym_id?: string
           id?: string
           name?: string
-          price_inr?: number
+          price?: number
           updated_at?: string
         }
         Relationships: [

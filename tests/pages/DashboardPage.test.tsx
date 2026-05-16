@@ -48,6 +48,8 @@ function authenticated(): AuthState {
       name: 'Iron Temple',
       owner_email: 'a@b',
       plan_type: 'free',
+      country: 'IN',
+      currency: 'INR',
       created_at: '',
     },
   } as AuthState;

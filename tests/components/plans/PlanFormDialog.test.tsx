@@ -30,7 +30,7 @@ function planRow(overrides: Partial<Plan> = {}): Plan {
     gym_id: 'g-1',
     name: 'Monthly',
     duration_days: 30,
-    price_inr: 1500,
+    price: 1500,
     created_at: '2026-05-15T00:00:00Z',
     updated_at: '2026-05-15T00:00:00Z',
     ...overrides,
@@ -57,6 +57,7 @@ describe('PlanFormDialog mode=create — render', () => {
         open={overrides.open ?? true}
         onOpenChange={() => {}}
         gymId="g-1"
+        currencyCode="INR"
         onCreated={() => {}}
       />,
     );
@@ -101,6 +102,7 @@ describe('PlanFormDialog mode=create — quick-pick interaction', () => {
         open={true}
         onOpenChange={() => {}}
         gymId="g-1"
+        currencyCode="INR"
         onCreated={() => {}}
       />,
     );
@@ -140,6 +142,7 @@ describe('PlanFormDialog mode=create — submit', () => {
   function renderCreate(props: {
     onCreated?: (p: Plan) => void;
     onOpenChange?: (open: boolean) => void;
+    currencyCode?: string;
   } = {}) {
     return render(
       <PlanFormDialog
@@ -147,6 +150,7 @@ describe('PlanFormDialog mode=create — submit', () => {
         open={true}
         onOpenChange={props.onOpenChange ?? (() => {})}
         gymId="gym-42"
+        currencyCode={props.currencyCode ?? 'INR'}
         onCreated={props.onCreated ?? (() => {})}
       />,
     );
@@ -159,7 +163,7 @@ describe('PlanFormDialog mode=create — submit', () => {
   }
 
   it('calls createPlan with parsed integers, fires onCreated, toasts, closes', async () => {
-    const created = planRow({ id: 'p-new', name: 'Quarterly', duration_days: 90, price_inr: 4000 });
+    const created = planRow({ id: 'p-new', name: 'Quarterly', duration_days: 90, price: 4000 });
     mocks.createPlan.mockResolvedValue({ ok: true, data: created });
     const onCreated = vi.fn();
     const onOpenChange = vi.fn();
@@ -171,7 +175,7 @@ describe('PlanFormDialog mode=create — submit', () => {
       gymId: 'gym-42',
       name: 'Quarterly',
       durationDays: 90,
-      priceInr: 4000,
+      price: 4000,
     });
     expect(mocks.toast).toHaveBeenCalledWith(
       expect.objectContaining({ variant: 'success', title: 'Plan added' }),
@@ -180,7 +184,7 @@ describe('PlanFormDialog mode=create — submit', () => {
   });
 
   it('passes price 0 through (free trial)', async () => {
-    mocks.createPlan.mockResolvedValue({ ok: true, data: planRow({ price_inr: 0 }) });
+    mocks.createPlan.mockResolvedValue({ ok: true, data: planRow({ price: 0 }) });
     renderCreate();
     fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'Free trial' } });
     fireEvent.change(screen.getByLabelText(/duration \(days\)/i), { target: { value: '7' } });
@@ -191,7 +195,7 @@ describe('PlanFormDialog mode=create — submit', () => {
       gymId: 'gym-42',
       name: 'Free trial',
       durationDays: 7,
-      priceInr: 0,
+      price: 0,
     });
   });
 
@@ -234,13 +238,14 @@ describe('PlanFormDialog mode=edit — render', () => {
         open={true}
         onOpenChange={() => {}}
         plan={plan}
+        currencyCode="INR"
         onUpdated={() => {}}
       />,
     );
   }
 
   it('renders the edit title and pre-fills all fields from the plan', () => {
-    renderEdit(planRow({ name: 'Annual Pro', duration_days: 365, price_inr: 12000 }));
+    renderEdit(planRow({ name: 'Annual Pro', duration_days: 365, price: 12000 }));
     expect(screen.getByRole('heading', { name: /edit plan/i })).toBeInTheDocument();
     expect((screen.getByLabelText(/^name/i) as HTMLInputElement).value).toBe('Annual Pro');
     expect((screen.getByLabelText(/duration \(days\)/i) as HTMLInputElement).value).toBe('365');
@@ -280,13 +285,14 @@ describe('PlanFormDialog mode=edit — submit', () => {
         open={true}
         onOpenChange={props.onOpenChange ?? (() => {})}
         plan={props.plan}
+        currencyCode="INR"
         onUpdated={props.onUpdated ?? (() => {})}
       />,
     );
   }
 
   it('builds a patch with only the changed fields (no accidental writes)', async () => {
-    const plan = planRow({ name: 'Monthly', duration_days: 30, price_inr: 1500 });
+    const plan = planRow({ name: 'Monthly', duration_days: 30, price: 1500 });
     mocks.updatePlan.mockResolvedValue({ ok: true, data: { ...plan, name: 'Monthly+' } });
     renderEdit({ plan });
     fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'Monthly+' } });
@@ -296,13 +302,13 @@ describe('PlanFormDialog mode=edit — submit', () => {
   });
 
   it('treats dropping price to 0 as a real change', async () => {
-    const plan = planRow({ price_inr: 1500 });
-    mocks.updatePlan.mockResolvedValue({ ok: true, data: { ...plan, price_inr: 0 } });
+    const plan = planRow({ price: 1500 });
+    mocks.updatePlan.mockResolvedValue({ ok: true, data: { ...plan, price: 0 } });
     renderEdit({ plan });
     fireEvent.change(screen.getByLabelText(/price/i), { target: { value: '0' } });
     fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
     await waitFor(() => expect(mocks.updatePlan).toHaveBeenCalled());
-    expect(mocks.updatePlan).toHaveBeenCalledWith('p-1', { priceInr: 0 });
+    expect(mocks.updatePlan).toHaveBeenCalledWith('p-1', { price: 0 });
   });
 
   it('on no-change submit: toasts "No changes", closes, never calls updatePlan', async () => {

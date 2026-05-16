@@ -47,7 +47,7 @@ function planRow(overrides: Partial<Plan> = {}): Plan {
     gym_id: 'g-1',
     name: 'Monthly',
     duration_days: 30,
-    price_inr: 1500,
+    price: 1500,
     created_at: '2026-05-15T00:00:00Z',
     updated_at: '2026-05-15T00:00:00Z',
     ...overrides,
@@ -56,8 +56,8 @@ function planRow(overrides: Partial<Plan> = {}): Plan {
 
 const NO_PLANS: Plan[] = [];
 const TWO_PLANS: Plan[] = [
-  planRow({ id: 'p-monthly', name: 'Monthly', duration_days: 30, price_inr: 1500 }),
-  planRow({ id: 'p-quarterly', name: 'Quarterly', duration_days: 90, price_inr: 4000 }),
+  planRow({ id: 'p-monthly', name: 'Monthly', duration_days: 30, price: 1500 }),
+  planRow({ id: 'p-quarterly', name: 'Quarterly', duration_days: 90, price: 4000 }),
 ];
 
 beforeEach(() => {

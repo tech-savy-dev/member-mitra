@@ -55,7 +55,7 @@ const validInput = {
   gymId: 'gym-1',
   name: 'Monthly',
   durationDays: 30,
-  priceInr: 1500,
+  price: 1500,
 };
 
 const planRow = {
@@ -63,7 +63,7 @@ const planRow = {
   gym_id: 'gym-1',
   name: 'Monthly',
   duration_days: 30,
-  price_inr: 1500,
+  price: 1500,
   created_at: '2026-05-15T00:00:00Z',
   updated_at: '2026-05-15T00:00:00Z',
 };
@@ -162,21 +162,21 @@ describe('createPlan — client-side validation', () => {
     if (!result.ok) expect(result.error.code).toBe('invalid_duration');
   });
 
-  it('rejects negative price_inr', async () => {
-    const result = await createPlan({ ...validInput, priceInr: -100 });
+  it('rejects negative price', async () => {
+    const result = await createPlan({ ...validInput, price: -100 });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('invalid_price');
   });
 
-  it('rejects fractional price_inr', async () => {
-    const result = await createPlan({ ...validInput, priceInr: 999.5 });
+  it('rejects fractional price', async () => {
+    const result = await createPlan({ ...validInput, price: 999.5 });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('invalid_price');
   });
 
-  it('accepts price_inr = 0 (free trial)', async () => {
-    sb.setResolved({ data: { ...planRow, price_inr: 0, name: 'Free trial' }, error: null });
-    const result = await createPlan({ ...validInput, name: 'Free trial', priceInr: 0 });
+  it('accepts price = 0 (free trial)', async () => {
+    sb.setResolved({ data: { ...planRow, price: 0, name: 'Free trial' }, error: null });
+    const result = await createPlan({ ...validInput, name: 'Free trial', price: 0 });
     expect(result.ok).toBe(true);
   });
 });
@@ -213,7 +213,7 @@ describe('createPlan — happy path', () => {
       gym_id: 'gym-1',
       name: 'Monthly',
       duration_days: 30,
-      price_inr: 1500,
+      price: 1500,
     });
   });
 });
@@ -277,7 +277,7 @@ describe('updatePlan', () => {
     const payload = (sb.builder.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(payload).toEqual({ name: 'Renamed' });
     expect(payload).not.toHaveProperty('duration_days');
-    expect(payload).not.toHaveProperty('price_inr');
+    expect(payload).not.toHaveProperty('price');
   });
 
   it('trims name in patch', async () => {
@@ -294,16 +294,16 @@ describe('updatePlan', () => {
   });
 
   it('rejects invalid price in patch', async () => {
-    const result = await updatePlan('p-1', { priceInr: -1 });
+    const result = await updatePlan('p-1', { price: -1 });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('invalid_price');
   });
 
   it('allows updating just the price (incl. dropping to 0)', async () => {
-    sb.setResolved({ data: { ...planRow, price_inr: 0 }, error: null });
-    await updatePlan('p-1', { priceInr: 0 });
+    sb.setResolved({ data: { ...planRow, price: 0 }, error: null });
+    await updatePlan('p-1', { price: 0 });
     const payload = (sb.builder.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
-    expect(payload).toEqual({ price_inr: 0 });
+    expect(payload).toEqual({ price: 0 });
   });
 
   it('maps PGRST116 to not_found', async () => {

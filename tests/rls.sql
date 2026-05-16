@@ -338,7 +338,7 @@ set local role authenticated;
 select set_config('request.jwt.claims',
                   '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}',
                   true);
-insert into public.plans (gym_id, name, duration_days, price_inr)
+insert into public.plans (gym_id, name, duration_days, price)
 values (
   (select id from public.gyms where name = 'RLS Test A'),
   'Monthly Gym A',
@@ -362,7 +362,7 @@ declare
   v_gym_b uuid := (select id from public.gyms where name = 'RLS Test B');
 begin
   begin
-    insert into public.plans (gym_id, name, duration_days, price_inr)
+    insert into public.plans (gym_id, name, duration_days, price)
     values (v_gym_b, 'Hacker Plan', 30, 1);
     raise exception 'FAIL: user A should be blocked from inserting plan into Gym B';
   exception when insufficient_privilege or check_violation then
@@ -379,7 +379,7 @@ set local role authenticated;
 select set_config('request.jwt.claims',
                   '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}',
                   true);
-insert into public.plans (gym_id, name, duration_days, price_inr)
+insert into public.plans (gym_id, name, duration_days, price)
 values (
   (select id from public.gyms where name = 'RLS Test B'),
   'Yearly Gym B',
@@ -463,14 +463,14 @@ declare
   v_gym_a uuid := (select id from public.gyms where name = 'RLS Test A');
 begin
   begin
-    insert into public.plans (gym_id, name, duration_days, price_inr)
+    insert into public.plans (gym_id, name, duration_days, price)
     values (v_gym_a, 'Zero Days', 0, 100);
     raise exception 'FAIL: duration_days = 0 should violate CHECK';
   exception when check_violation then
     raise notice 'PASS: duration_days = 0 rejected by plans CHECK';
   end;
   begin
-    insert into public.plans (gym_id, name, duration_days, price_inr)
+    insert into public.plans (gym_id, name, duration_days, price)
     values (v_gym_a, 'Negative Days', -1, 100);
     raise exception 'FAIL: duration_days = -1 should violate CHECK';
   exception when check_violation then
@@ -481,7 +481,7 @@ $$;
 reset role;
 
 -- ===========================================================================
--- Test 22: price_inr CHECK rejects negative values (0 is allowed -- free trial)
+-- Test 22: price CHECK rejects negative values (0 is allowed -- free trial)
 -- ===========================================================================
 set local role authenticated;
 select set_config('request.jwt.claims',
@@ -492,20 +492,20 @@ declare
   v_gym_a uuid := (select id from public.gyms where name = 'RLS Test A');
 begin
   begin
-    insert into public.plans (gym_id, name, duration_days, price_inr)
+    insert into public.plans (gym_id, name, duration_days, price)
     values (v_gym_a, 'Negative Price', 30, -1);
-    raise exception 'FAIL: price_inr = -1 should violate CHECK';
+    raise exception 'FAIL: price = -1 should violate CHECK';
   exception when check_violation then
-    raise notice 'PASS: negative price_inr rejected by plans CHECK';
+    raise notice 'PASS: negative price rejected by plans CHECK';
   end;
-  -- Free trial plan: price_inr = 0 must succeed.
-  insert into public.plans (gym_id, name, duration_days, price_inr)
+  -- Free trial plan: price = 0 must succeed.
+  insert into public.plans (gym_id, name, duration_days, price)
   values (v_gym_a, 'Free Trial', 7, 0);
 end;
 $$;
 select pg_temp.assert_eq(
   (select count(*)::int from public.plans where name = 'Free Trial'), 1,
-  'free trial plan (price_inr = 0) accepted');
+  'free trial plan (price = 0) accepted');
 reset role;
 
 -- ===========================================================================
@@ -520,7 +520,7 @@ declare
   v_gym_a uuid := (select id from public.gyms where name = 'RLS Test A');
 begin
   begin
-    insert into public.plans (gym_id, name, duration_days, price_inr)
+    insert into public.plans (gym_id, name, duration_days, price)
     values (v_gym_a, 'Monthly Gym A', 60, 2000);
     raise exception 'FAIL: duplicate plan name in same gym should violate unique index';
   exception when unique_violation then
@@ -535,7 +535,7 @@ set local role authenticated;
 select set_config('request.jwt.claims',
                   '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}',
                   true);
-insert into public.plans (gym_id, name, duration_days, price_inr)
+insert into public.plans (gym_id, name, duration_days, price)
 values (
   (select id from public.gyms where name = 'RLS Test B'),
   'Monthly Gym A',

@@ -18,6 +18,7 @@ import {
   type UpdatePlanPatch,
 } from '../../lib/plans';
 import type { Plan } from '../../types/models';
+import { formatCurrency, getCurrencySymbol } from '../../utils/formatters';
 
 type CreateMode = {
   mode: 'create';
@@ -34,6 +35,9 @@ type EditMode = {
 type Props = (CreateMode | EditMode) & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  // ISO 4217 code from the owning gym (auth.gym.currency). Drives the input
+  // label symbol and the success-toast formatting -- no "₹" hardcoded here.
+  currencyCode: string;
 };
 
 // Common gym plan lengths in India. Custom is always available -- the input
@@ -50,21 +54,21 @@ function initialValues(props: Props) {
     return {
       name: props.plan.name,
       durationDays: props.plan.duration_days.toString(),
-      priceInr: props.plan.price_inr.toString(),
+      price: props.plan.price.toString(),
     };
   }
-  return { name: '', durationDays: '', priceInr: '' };
+  return { name: '', durationDays: '', price: '' };
 }
 
 export default function PlanFormDialog(props: Props) {
-  const { open, onOpenChange } = props;
+  const { open, onOpenChange, currencyCode } = props;
   const { toast } = useToast();
   const isEdit = props.mode === 'edit';
   const planId = props.mode === 'edit' ? props.plan.id : null;
 
   const [name, setName] = useState('');
   const [durationDays, setDurationDays] = useState('');
-  const [priceInr, setPriceInr] = useState('');
+  const [price, setPrice] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,7 +79,7 @@ export default function PlanFormDialog(props: Props) {
     const init = initialValues(props);
     setName(init.name);
     setDurationDays(init.durationDays);
-    setPriceInr(init.priceInr);
+    setPrice(init.price);
     setError(null);
     setSubmitting(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -97,7 +101,7 @@ export default function PlanFormDialog(props: Props) {
         gymId: props.gymId,
         name,
         durationDays: parseInt10(durationDays),
-        priceInr: parseInt10(priceInr),
+        price: parseInt10(price),
       });
       setSubmitting(false);
       if (!result.ok) {
@@ -108,7 +112,7 @@ export default function PlanFormDialog(props: Props) {
       toast({
         variant: 'success',
         title: 'Plan added',
-        description: `${result.data.name} (${result.data.duration_days} days · ₹${result.data.price_inr}) is ready to assign.`,
+        description: `${result.data.name} (${result.data.duration_days} days · ${formatCurrency(result.data.price, currencyCode)}) is ready to assign.`,
       });
       onOpenChange(false);
       return;
@@ -120,8 +124,8 @@ export default function PlanFormDialog(props: Props) {
     if (name !== props.plan.name) patch.name = name;
     const nextDuration = parseInt10(durationDays);
     if (nextDuration !== props.plan.duration_days) patch.durationDays = nextDuration;
-    const nextPrice = parseInt10(priceInr);
-    if (nextPrice !== props.plan.price_inr) patch.priceInr = nextPrice;
+    const nextPrice = parseInt10(price);
+    if (nextPrice !== props.plan.price) patch.price = nextPrice;
 
     if (Object.keys(patch).length === 0) {
       setSubmitting(false);
@@ -227,19 +231,19 @@ export default function PlanFormDialog(props: Props) {
             />
           </FormField>
           <FormField
-            id="plan-price-inr"
-            label="Price (₹)"
+            id="plan-price"
+            label={`Price (${getCurrencySymbol(currencyCode)})`}
             required
-            hint="Whole rupees. Use 0 for a free trial."
+            hint="Whole units. Use 0 for a free trial."
           >
             <Input
-              id="plan-price-inr"
+              id="plan-price"
               type="number"
               inputMode="numeric"
               min={0}
               step={1}
-              value={priceInr}
-              onChange={(e) => setPriceInr(e.target.value)}
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
               sz="lg"
               required
             />

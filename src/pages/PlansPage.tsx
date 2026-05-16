@@ -24,7 +24,7 @@ import { useAuth } from '../hooks/useAuth';
 import { listPlans } from '../lib/plans';
 import type { Plan } from '../types/models';
 import { formatDateIN } from '../utils/date';
-import { formatINR } from '../utils/currency';
+import { formatCurrency } from '../utils/formatters';
 
 type ListState =
   | { kind: 'loading' }
@@ -84,6 +84,8 @@ export default function PlansPage() {
     });
   }
 
+  const currencyCode = auth.gym.currency;
+
   return (
     <>
       <PageHeader
@@ -115,6 +117,7 @@ export default function PlansPage() {
         {state.kind === 'loaded' && state.plans.length > 0 && (
           <PlansListBody
             plans={state.plans}
+            currencyCode={currencyCode}
             onEdit={setEditing}
             onDelete={setDeleting}
           />
@@ -125,6 +128,7 @@ export default function PlansPage() {
         open={createOpen}
         onOpenChange={setCreateOpen}
         gymId={auth.gym.id}
+        currencyCode={currencyCode}
         onCreated={handleCreated}
       />
       {editing && (
@@ -135,6 +139,7 @@ export default function PlansPage() {
             if (!o) setEditing(null);
           }}
           plan={editing}
+          currencyCode={currencyCode}
           onUpdated={handleUpdated}
         />
       )}
@@ -154,10 +159,12 @@ export default function PlansPage() {
 
 function PlansListBody({
   plans,
+  currencyCode,
   onEdit,
   onDelete,
 }: {
   plans: Plan[];
+  currencyCode: string;
   onEdit: (plan: Plan) => void;
   onDelete: (plan: Plan) => void;
 }) {
@@ -187,7 +194,7 @@ function PlansListBody({
                   {formatDuration(p.duration_days)}
                 </TableCell>
                 <TableCell className="font-medium text-neutral-950 dark:text-neutral-50 tabular-nums">
-                  {formatINR(p.price_inr)}
+                  {formatCurrency(p.price, currencyCode)}
                 </TableCell>
                 <TableCell className="text-neutral-700 dark:text-neutral-300">
                   {formatDateIN(p.created_at.slice(0, 10))}
@@ -216,7 +223,7 @@ function PlansListBody({
               <div className="mt-0.5 text-xs text-neutral-600 dark:text-neutral-400">
                 {formatDuration(p.duration_days)} ·{' '}
                 <span className="font-medium text-neutral-800 dark:text-neutral-200 tabular-nums">
-                  {formatINR(p.price_inr)}
+                  {formatCurrency(p.price, currencyCode)}
                 </span>
               </div>
               <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-500">

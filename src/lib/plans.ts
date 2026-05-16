@@ -26,13 +26,13 @@ export type CreatePlanInput = {
   gymId: string;
   name: string;
   durationDays: number;
-  priceInr: number;
+  price: number;
 };
 
 export type UpdatePlanPatch = {
   name?: string;
   durationDays?: number;
-  priceInr?: number;
+  price?: number;
 };
 
 function err(code: PlansErrorCode, message: string): PlansError {
@@ -55,14 +55,14 @@ function validateDuration(raw: number | undefined): PlansError | null {
   return null;
 }
 
-// price_inr CHECK >= 0 in 0005_plans.sql. Free trials (0) allowed; negatives
-// never make sense. Whole rupees only -- Razorpay charges in paise but the
-// payment lib will multiply by 100, so storing fractional INR would invite
-// rounding bugs.
+// plans.price CHECK >= 0 (renamed from price_inr in 0006_global_schema.sql).
+// Free trials (0) allowed; negatives never make sense. Whole units of the
+// gym's currency only -- Razorpay charges in paise (paid units * 100), so
+// storing fractional values would invite rounding bugs.
 function validatePrice(raw: number | undefined): PlansError | null {
   if (raw === undefined) return null;
   if (!Number.isInteger(raw) || raw < 0) {
-    return err('invalid_price', 'Price must be a whole number of rupees (0 or more).');
+    return err('invalid_price', 'Price must be a whole number (0 or more).');
   }
   return null;
 }
@@ -123,10 +123,10 @@ export async function createPlan(
   const durationErr = validateDuration(input.durationDays);
   if (durationErr) return { ok: false, error: durationErr };
 
-  if (input.priceInr === undefined) {
+  if (input.price === undefined) {
     return { ok: false, error: err('missing_field', 'Price is required.') };
   }
-  const priceErr = validatePrice(input.priceInr);
+  const priceErr = validatePrice(input.price);
   if (priceErr) return { ok: false, error: priceErr };
 
   try {
@@ -136,7 +136,7 @@ export async function createPlan(
         gym_id: input.gymId,
         name: input.name.trim(),
         duration_days: input.durationDays,
-        price_inr: input.priceInr,
+        price: input.price,
       })
       .select()
       .single();
@@ -159,14 +159,14 @@ export async function updatePlan(
   if (nameErr) return { ok: false, error: nameErr };
   const durationErr = validateDuration(patch.durationDays);
   if (durationErr) return { ok: false, error: durationErr };
-  const priceErr = validatePrice(patch.priceInr);
+  const priceErr = validatePrice(patch.price);
   if (priceErr) return { ok: false, error: priceErr };
 
   // Defined keys only -- never null out columns the caller didn't touch.
   const row: PlanUpdate = {};
   if (patch.name !== undefined) row.name = patch.name.trim();
   if (patch.durationDays !== undefined) row.duration_days = patch.durationDays;
-  if (patch.priceInr !== undefined) row.price_inr = patch.priceInr;
+  if (patch.price !== undefined) row.price = patch.price;
 
   if (Object.keys(row).length === 0) {
     return { ok: false, error: err('missing_field', 'Nothing to update.') };

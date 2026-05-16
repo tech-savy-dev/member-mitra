@@ -23,7 +23,7 @@ function planRow(overrides: Partial<Plan> = {}): Plan {
     gym_id: 'g-1',
     name: 'Monthly',
     duration_days: 30,
-    price_inr: 1500,
+    price: 1500,
     created_at: '2026-05-15T00:00:00Z',
     updated_at: '2026-05-15T00:00:00Z',
     ...overrides,
