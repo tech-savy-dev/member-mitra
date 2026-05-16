@@ -14,3 +14,7 @@ export type MemberInsert = Database['public']['Tables']['members']['Insert'];
 export type MemberUpdate = Database['public']['Tables']['members']['Update'];
 
 export type MemberStatus = 'active' | 'expired' | 'paused';
+
+export type Plan = Database['public']['Tables']['plans']['Row'];
+export type PlanInsert = Database['public']['Tables']['plans']['Insert'];
+export type PlanUpdate = Database['public']['Tables']['plans']['Update'];
