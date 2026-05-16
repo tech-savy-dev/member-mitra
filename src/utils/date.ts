@@ -38,6 +38,25 @@ export function todayIN(): string {
   return fmt.format(new Date());
 }
 
+// Add a whole number of days to a YYYY-MM-DD date and return the new
+// YYYY-MM-DD. Pure date math (no TZ) -- we work in UTC midnight on both ends
+// so the result is the calendar day the gym owner expects regardless of host
+// timezone. Used by assignPlan to compute joined_on + plan.duration_days.
+// Returns null when the input isn't a YYYY-MM-DD string.
+export function addDays(date: string | null | undefined, days: number): string | null {
+  if (!date) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  if (!Number.isInteger(days)) return null;
+  const [, y, mo, d] = m;
+  const utcMs = Date.UTC(Number(y), Number(mo) - 1, Number(d)) + days * 86_400_000;
+  const next = new Date(utcMs);
+  const yy = next.getUTCFullYear().toString().padStart(4, '0');
+  const mm = (next.getUTCMonth() + 1).toString().padStart(2, '0');
+  const dd = next.getUTCDate().toString().padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 // Days from today (IST) until the given date. Negative = past. Null when
 // the input is unparseable or missing. Used by computeMemberStatus and the
 // dashboard "expiring this week" filter.

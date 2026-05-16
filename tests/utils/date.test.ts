@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { daysFromToday, formatDateIN, todayIN } from '../../src/utils/date';
+import { addDays, daysFromToday, formatDateIN, todayIN } from '../../src/utils/date';
 
 describe('formatDateIN', () => {
   it('formats a YYYY-MM-DD date as DD/MM/YYYY (no TZ rollback)', () => {
@@ -60,6 +60,57 @@ describe('todayIN', () => {
     // 2026-05-16 00:30 UTC = 2026-05-16 06:00 IST -> still the 16th in IST.
     vi.setSystemTime(new Date('2026-05-16T00:30:00Z'));
     expect(todayIN()).toBe('2026-05-16');
+  });
+});
+
+describe('addDays', () => {
+  it('adds whole days within a month', () => {
+    expect(addDays('2026-05-15', 7)).toBe('2026-05-22');
+  });
+
+  it('returns the same date for 0 days', () => {
+    expect(addDays('2026-05-15', 0)).toBe('2026-05-15');
+  });
+
+  it('crosses a month boundary', () => {
+    expect(addDays('2026-01-25', 10)).toBe('2026-02-04');
+  });
+
+  it('crosses a year boundary', () => {
+    expect(addDays('2026-12-25', 10)).toBe('2027-01-04');
+  });
+
+  it('handles a full year (Yearly plan = 365 days)', () => {
+    expect(addDays('2026-05-15', 365)).toBe('2027-05-15');
+  });
+
+  it('handles a leap-year February correctly', () => {
+    // 2028 is a leap year. Feb has 29 days, so +30 from Feb 1 = Mar 2.
+    expect(addDays('2028-02-01', 30)).toBe('2028-03-02');
+  });
+
+  it('handles negative days (rewind)', () => {
+    expect(addDays('2026-05-15', -5)).toBe('2026-05-10');
+  });
+
+  it('returns null for null input', () => {
+    expect(addDays(null, 30)).toBe(null);
+  });
+
+  it('returns null for undefined input', () => {
+    expect(addDays(undefined, 30)).toBe(null);
+  });
+
+  it('returns null for unparseable input', () => {
+    expect(addDays('garbage', 30)).toBe(null);
+  });
+
+  it('returns null for fractional days (would silently round)', () => {
+    expect(addDays('2026-05-15', 30.5)).toBe(null);
+  });
+
+  it('returns null for NaN days', () => {
+    expect(addDays('2026-05-15', NaN)).toBe(null);
   });
 });
 

@@ -46,10 +46,12 @@ vi.mock('../../src/lib/supabase', () => ({
 }));
 
 import {
+  assignPlan,
   createMember,
   deleteMember,
   listMembers,
   normalizePhone,
+  unassignPlan,
   updateMember,
 } from '../../src/lib/members';
 
@@ -404,6 +406,162 @@ describe('updateMember', () => {
 });
 
 // ─── deleteMember ──────────────────────────────────────────────────────────
+
+// ─── assignPlan ────────────────────────────────────────────────────────────
+
+describe('assignPlan', () => {
+  // assignPlan calls .single() three times in sequence: member fetch, plan
+  // fetch (in parallel via Promise.all), then update. The shared mock
+  // builder's single() supports mockResolvedValueOnce for per-call values;
+  // Promise.all preserves array order regardless of resolve order.
+
+  it('rejects empty memberId', async () => {
+    const result = await assignPlan('', 'p-1');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('missing_field');
+    expect(sb.builder.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty planId', async () => {
+    const result = await assignPlan('m-1', '');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('missing_field');
+  });
+
+  it('computes joined_on + duration_days and writes plan_id + expiry', async () => {
+    const single = sb.builder.single as ReturnType<typeof vi.fn>;
+    single
+      .mockResolvedValueOnce({ data: { joined_on: '2026-05-15' }, error: null })
+      .mockResolvedValueOnce({ data: { duration_days: 30 }, error: null })
+      .mockResolvedValueOnce({
+        data: { ...memberRow, plan_id: 'p-1', current_expiry_date: '2026-06-14' },
+        error: null,
+      });
+
+    const result = await assignPlan('m-1', 'p-1');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.plan_id).toBe('p-1');
+      expect(result.data.current_expiry_date).toBe('2026-06-14');
+    }
+    // The update call should send exactly plan_id + current_expiry_date,
+    // never joined_on (assignPlan must not stomp other columns).
+    const payload = (sb.builder.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(payload).toEqual({ plan_id: 'p-1', current_expiry_date: '2026-06-14' });
+  });
+
+  it('crosses a month boundary correctly', async () => {
+    const single = sb.builder.single as ReturnType<typeof vi.fn>;
+    single
+      .mockResolvedValueOnce({ data: { joined_on: '2026-05-20' }, error: null })
+      .mockResolvedValueOnce({ data: { duration_days: 90 }, error: null })
+      .mockResolvedValueOnce({
+        data: { ...memberRow, plan_id: 'p-q', current_expiry_date: '2026-08-18' },
+        error: null,
+      });
+
+    await assignPlan('m-1', 'p-q');
+    const payload = (sb.builder.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(payload.current_expiry_date).toBe('2026-08-18');
+  });
+
+  it('maps member 0-row to not_found (member missing)', async () => {
+    const single = sb.builder.single as ReturnType<typeof vi.fn>;
+    single
+      .mockResolvedValueOnce({
+        data: null,
+        error: { code: 'PGRST116', message: 'Results contain 0 rows' },
+      })
+      .mockResolvedValueOnce({ data: { duration_days: 30 }, error: null });
+
+    const result = await assignPlan('m-missing', 'p-1');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('not_found');
+    expect(sb.builder.update).not.toHaveBeenCalled();
+  });
+
+  it('maps plan 0-row to plan_not_found (covers cross-gym plan blocked by RLS)', async () => {
+    const single = sb.builder.single as ReturnType<typeof vi.fn>;
+    single
+      .mockResolvedValueOnce({ data: { joined_on: '2026-05-15' }, error: null })
+      .mockResolvedValueOnce({
+        data: null,
+        error: { code: 'PGRST116', message: 'Results contain 0 rows' },
+      });
+
+    const result = await assignPlan('m-1', 'p-cross-gym');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('plan_not_found');
+    expect(sb.builder.update).not.toHaveBeenCalled();
+  });
+
+  it('maps RLS denial on the final update to forbidden', async () => {
+    const single = sb.builder.single as ReturnType<typeof vi.fn>;
+    single
+      .mockResolvedValueOnce({ data: { joined_on: '2026-05-15' }, error: null })
+      .mockResolvedValueOnce({ data: { duration_days: 30 }, error: null })
+      .mockResolvedValueOnce({
+        data: null,
+        error: { code: '42501', message: 'new row violates row-level security policy' },
+      });
+
+    const result = await assignPlan('m-1', 'p-1');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('forbidden');
+  });
+
+  it('maps fetch failure to network', async () => {
+    sb.setRejected(new Error('Failed to fetch'));
+    const result = await assignPlan('m-1', 'p-1');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('network');
+  });
+});
+
+// ─── unassignPlan ──────────────────────────────────────────────────────────
+
+describe('unassignPlan', () => {
+  it('rejects empty id', async () => {
+    const result = await unassignPlan('');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('missing_field');
+    expect(sb.builder.update).not.toHaveBeenCalled();
+  });
+
+  it('sets plan_id to null and leaves current_expiry_date untouched', async () => {
+    sb.setResolved({
+      data: { ...memberRow, plan_id: null, current_expiry_date: '2026-06-15' },
+      error: null,
+    });
+    const result = await unassignPlan('m-1');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.plan_id).toBe(null);
+      // expiry should still be set on the returned row.
+      expect(result.data.current_expiry_date).toBe('2026-06-15');
+    }
+    const payload = (sb.builder.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(payload).toEqual({ plan_id: null });
+    expect(payload).not.toHaveProperty('current_expiry_date');
+  });
+
+  it('maps PGRST116 to not_found', async () => {
+    sb.setResolved({
+      data: null,
+      error: { code: 'PGRST116', message: 'Results contain 0 rows' },
+    });
+    const result = await unassignPlan('m-1');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('not_found');
+  });
+
+  it('maps fetch failure to network', async () => {
+    sb.setRejected(new Error('Failed to fetch'));
+    const result = await unassignPlan('m-1');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('network');
+  });
+});
 
 describe('deleteMember', () => {
   it('rejects empty id', async () => {

@@ -4,6 +4,7 @@
 
 import { supabase } from './supabase';
 import type { Member, MemberUpdate, MemberStatus } from '../types/models';
+import { addDays } from '../utils/date';
 
 export type MembersErrorCode =
   | 'missing_field'
@@ -11,6 +12,7 @@ export type MembersErrorCode =
   | 'invalid_email'
   | 'invalid_status'
   | 'phone_already_used'
+  | 'plan_not_found'
   | 'not_found'
   | 'forbidden'
   | 'network'
@@ -223,6 +225,103 @@ export async function updateMember(
       .from('members')
       .update(row)
       .eq('id', id)
+      .select()
+      .single();
+
+    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
+    if (!data) return { ok: false, error: err('not_found', 'Member not found.') };
+    return { ok: true, data };
+  } catch (caught) {
+    return { ok: false, error: mapCaught(caught) };
+  }
+}
+
+// Assign a plan to a member and (re)compute current_expiry_date in a single
+// update. Reads the member's joined_on and the plan's duration_days in
+// parallel; expiry = joined_on + duration_days via addDays() so the math
+// stays IST-correct and integer-clean.
+//
+// RLS on plans hides cross-gym rows; the SELECT returning 0 rows here is
+// the lib-level companion to the enforce_member_plan_same_gym trigger from
+// 0005_plans.sql -- both close the same hole at different layers. Maps the
+// 0-row case to `plan_not_found` so the caller can distinguish "member
+// missing" from "plan missing / not in your gym".
+//
+// Does NOT touch joined_on -- callers that want to change joined_on as part
+// of plan assignment should use updateMember directly (e.g., MemberFormDialog
+// computes the expiry inline and passes all three fields in one update).
+// assignPlan is the convenience entry point for programmatic callers
+// (bulk re-plan, future "extend membership" actions, cron jobs).
+export async function assignPlan(
+  memberId: string,
+  planId: string,
+): Promise<MembersResult<Member>> {
+  if (!memberId) return { ok: false, error: err('missing_field', 'Member id is required.') };
+  if (!planId) return { ok: false, error: err('missing_field', 'Plan id is required.') };
+
+  try {
+    const [memberResp, planResp] = await Promise.all([
+      supabase.from('members').select('joined_on').eq('id', memberId).single(),
+      supabase.from('plans').select('duration_days').eq('id', planId).single(),
+    ]);
+
+    if (memberResp.error) {
+      const code = memberResp.error.code;
+      const msg = (memberResp.error.message ?? '').toLowerCase();
+      if (code === 'PGRST116' || msg.includes('results contain 0 rows')) {
+        return { ok: false, error: err('not_found', 'Member not found.') };
+      }
+      return { ok: false, error: mapPostgresError(code, memberResp.error.message) };
+    }
+    if (!memberResp.data) {
+      return { ok: false, error: err('not_found', 'Member not found.') };
+    }
+
+    if (planResp.error) {
+      const code = planResp.error.code;
+      const msg = (planResp.error.message ?? '').toLowerCase();
+      if (code === 'PGRST116' || msg.includes('results contain 0 rows')) {
+        return { ok: false, error: err('plan_not_found', 'Plan not found or not in your gym.') };
+      }
+      return { ok: false, error: mapPostgresError(code, planResp.error.message) };
+    }
+    if (!planResp.data) {
+      return { ok: false, error: err('plan_not_found', 'Plan not found or not in your gym.') };
+    }
+
+    const joinedOn = (memberResp.data as { joined_on: string }).joined_on;
+    const durationDays = (planResp.data as { duration_days: number }).duration_days;
+    const newExpiry = addDays(joinedOn, durationDays);
+    if (!newExpiry) {
+      return { ok: false, error: err('unknown', "Couldn't compute the new expiry date.") };
+    }
+
+    const { data, error } = await supabase
+      .from('members')
+      .update({ plan_id: planId, current_expiry_date: newExpiry })
+      .eq('id', memberId)
+      .select()
+      .single();
+
+    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
+    if (!data) return { ok: false, error: err('not_found', 'Member not found.') };
+    return { ok: true, data };
+  } catch (caught) {
+    return { ok: false, error: mapCaught(caught) };
+  }
+}
+
+// Clear a member's plan reference. Keeps current_expiry_date intact so the
+// member retains their remaining time -- mirrors the ON DELETE SET NULL
+// behavior on members.plan_id from 0005_plans.sql.
+export async function unassignPlan(memberId: string): Promise<MembersResult<Member>> {
+  if (!memberId) return { ok: false, error: err('missing_field', 'Member id is required.') };
+
+  try {
+    const { data, error } = await supabase
+      .from('members')
+      .update({ plan_id: null })
+      .eq('id', memberId)
       .select()
       .single();
 
