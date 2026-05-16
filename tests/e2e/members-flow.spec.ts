@@ -41,6 +41,25 @@ async function openAddMemberDialog(page: Page): Promise<void> {
   await expect(page.getByRole('dialog')).toBeVisible();
 }
 
+// Compute today (IST) + days as DD/MM/YYYY. Mirrors the math in
+// src/utils/date.ts so the e2e can assert the expected member expiry without
+// hard-coding a date that depends on when the test runs.
+function istTodayPlusDays(days: number): string {
+  const todayIST = new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date());
+  const [y, m, d] = todayIST.split('-').map(Number);
+  const utcMs = Date.UTC(y, m - 1, d) + days * 86_400_000;
+  const next = new Date(utcMs);
+  const dd = next.getUTCDate().toString().padStart(2, '0');
+  const mm = (next.getUTCMonth() + 1).toString().padStart(2, '0');
+  const yyyy = next.getUTCFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
 // Pick the unique 10-digit local-mobile portion of a phone for this run. We
 // keep cross-tenant phones distinct so we can also exercise the
 // same-phone-different-gym vs. dup-phone-same-gym DB constraints (covered by
@@ -201,5 +220,57 @@ test.describe('members CRUD against local Supabase', () => {
     expect(spyA.warnings, `A console warnings:\n${spyA.warnings.join('\n')}`).toEqual([]);
     expect(spyB.errors, `B console errors:\n${spyB.errors.join('\n')}`).toEqual([]);
     expect(spyB.warnings, `B console warnings:\n${spyB.warnings.join('\n')}`).toEqual([]);
+  });
+
+  test('assigning a plan computes the expiry and shows plan name in the list', async ({
+    page,
+  }) => {
+    const spy = attachConsoleSpy(page);
+    const email = `e2e-${RUN_ID}-mem-plan@e2e.test`;
+    const gymName = `E2E Member+Plan Gym ${RUN_ID}`;
+    const phone = phoneSlot(3);
+    const planName = `Monthly-Members-${RUN_ID}`;
+    const expectedExpiry = istTodayPlusDays(30);
+
+    await fillSignup(page, {
+      gymName,
+      fullName: 'MemPlan Owner',
+      email,
+      password: 'correcthorse',
+    });
+
+    // First create a plan so the member form has something to pick.
+    await page.goto('/plans');
+    await page.getByRole('button', { name: /^add plan$/i }).first().click();
+    const planDialog = page.getByRole('dialog');
+    await planDialog.getByLabel(/^name/i).fill(planName);
+    await planDialog.getByRole('button', { name: /monthly · 30d/i }).click();
+    await planDialog.getByLabel(/price/i).fill('1500');
+    await planDialog.getByRole('button', { name: /^add plan$/i }).click();
+    await expect(planDialog).toBeHidden();
+
+    // Now add a member and pick the new plan.
+    await page.goto('/members');
+    await page.getByRole('button', { name: /^add member$/i }).first().click();
+    const addDialog = page.getByRole('dialog');
+    await expect(addDialog).toBeVisible();
+    await addDialog.getByLabel(/^name/i).fill('Plan Picker');
+    await addDialog.getByLabel(/^phone/i).fill(phone.input);
+    // Pick the plan. The Select is a native <select>; selectOption matches
+    // the option's visible text.
+    await addDialog.getByLabel(/^plan$/i).selectOption({ label: `${planName} (30 days)` });
+    // Live preview should show today + 30 days.
+    await expect(addDialog.getByText(new RegExp(`sets expiry to ${expectedExpiry}`, 'i'))).toBeVisible();
+    await addDialog.getByRole('button', { name: /^add member$/i }).click();
+    await expect(addDialog).toBeHidden();
+
+    // Row should show the plan name and the computed expiry.
+    const list = page.getByRole('list', { name: 'Members' });
+    await expect(list.getByText('Plan Picker')).toBeVisible();
+    await expect(list.getByText(planName)).toBeVisible();
+    await expect(list.getByText(new RegExp(`Expires ${expectedExpiry}`))).toBeVisible();
+
+    expect(spy.errors, `console errors:\n${spy.errors.join('\n')}`).toEqual([]);
+    expect(spy.warnings, `console warnings:\n${spy.warnings.join('\n')}`).toEqual([]);
   });
 });

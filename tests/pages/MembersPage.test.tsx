@@ -4,29 +4,39 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { User } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthState } from '../../src/hooks/useAuth';
-import type { Member } from '../../src/types/models';
+import type { Member, Plan } from '../../src/types/models';
 
 const mocks = vi.hoisted(() => ({
   useAuth: vi.fn<() => AuthState>(),
   listMembers: vi.fn(),
+  listPlans: vi.fn(),
 }));
 
 vi.mock('../../src/hooks/useAuth', () => ({ useAuth: mocks.useAuth }));
 vi.mock('../../src/lib/members', () => ({ listMembers: mocks.listMembers }));
+vi.mock('../../src/lib/plans', () => ({ listPlans: mocks.listPlans }));
 // The form dialog is exercised in its own test file. Render a stub here so
-// this file stays focused on list-state behavior + parent wiring.
+// this file stays focused on list-state behavior + parent wiring. The stub
+// surfaces the count of plans it was passed so we can assert the parent
+// fetched plans alongside members.
 vi.mock('../../src/components/members/MemberFormDialog', () => ({
   default: ({
     open,
     mode,
     member,
+    plans,
   }: {
     open: boolean;
     mode: 'create' | 'edit';
     member?: { id: string; name: string };
+    plans: Plan[];
   }) =>
     open ? (
-      <div data-testid={`${mode}-dialog-stub`} data-member-id={member?.id ?? ''}>
+      <div
+        data-testid={`${mode}-dialog-stub`}
+        data-member-id={member?.id ?? ''}
+        data-plan-count={plans.length}
+      >
         {member?.name ?? ''}
       </div>
     ) : null,
@@ -86,6 +96,19 @@ function makeMember(overrides: Partial<Member>): Member {
   };
 }
 
+function makePlan(overrides: Partial<Plan>): Plan {
+  return {
+    id: 'p-1',
+    gym_id: 'g1',
+    name: 'Monthly',
+    duration_days: 30,
+    price_inr: 1500,
+    created_at: '2026-05-15T00:00:00Z',
+    updated_at: '2026-05-15T00:00:00Z',
+    ...overrides,
+  };
+}
+
 function renderPage() {
   return render(
     <MemoryRouter
@@ -105,6 +128,10 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-05-15T12:00:00Z'));
   mocks.useAuth.mockReset();
   mocks.listMembers.mockReset();
+  mocks.listPlans.mockReset();
+  // Sane default so any test that doesn't care about plans still loads
+  // cleanly. Tests that *do* care override per-call.
+  mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
 });
 
 afterEach(() => {
@@ -238,6 +265,65 @@ describe('MembersPage', () => {
     expect(within(table).getByText('15/06/2026')).toBeInTheDocument();
     // expiry 15/06/2026 is in the future (system time 15/05/2026) -> active pill
     expect(within(table).getByText('Active')).toBeInTheDocument();
+  });
+
+  it('shows the plan name in the Plan column when assigned, "No plan" when not', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [
+        makeMember({ id: 'm-with', name: 'Has Plan', plan_id: 'p-1' }),
+        makeMember({ id: 'm-without', name: 'No Plan', plan_id: null }),
+      ],
+    });
+    mocks.listPlans.mockResolvedValue({
+      ok: true,
+      data: [makePlan({ id: 'p-1', name: 'Monthly' })],
+    });
+    renderPage();
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Monthly')).toBeInTheDocument();
+    expect(within(table).getByText('No plan')).toBeInTheDocument();
+  });
+
+  it('falls back to "Unknown plan" when plan_id points to a missing plan (RLS/stale)', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-1', plan_id: 'p-ghost' })],
+    });
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
+    renderPage();
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText(/unknown plan/i)).toBeInTheDocument();
+  });
+
+  it('passes loaded plans to the form dialog stub', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({ ok: true, data: [] });
+    mocks.listPlans.mockResolvedValue({
+      ok: true,
+      data: [makePlan({ id: 'p-1' }), makePlan({ id: 'p-2' })],
+    });
+    renderPage();
+    const addButton = await screen.findAllByRole('button', { name: /add member/i });
+    fireEvent.click(addButton[0]);
+    const stub = await screen.findByTestId('create-dialog-stub');
+    expect(stub).toHaveAttribute('data-plan-count', '2');
+  });
+
+  it('shows the error state when listPlans fails (even if listMembers succeeds)', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({ ok: true, data: [makeMember({})] });
+    mocks.listPlans.mockResolvedValue({
+      ok: false,
+      error: { code: 'network', message: 'Plans fetch failed.' },
+    });
+    renderPage();
+    await waitFor(() => {
+      expect(screen.getByText(/plans fetch failed/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
   it('shows "Expired" pill for a member whose expiry is in the past', async () => {

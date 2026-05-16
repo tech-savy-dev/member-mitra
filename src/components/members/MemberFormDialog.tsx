@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Select,
   useToast,
 } from '../ui';
 import {
@@ -16,8 +17,8 @@ import {
   updateMember,
   type UpdateMemberPatch,
 } from '../../lib/members';
-import type { Member } from '../../types/models';
-import { todayIN } from '../../utils/date';
+import type { Member, Plan } from '../../types/models';
+import { addDays, formatDateIN, todayIN } from '../../utils/date';
 
 type CreateMode = {
   mode: 'create';
@@ -34,6 +35,10 @@ type EditMode = {
 type Props = (CreateMode | EditMode) & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  // Plans loaded by the parent (MembersPage already needs them to render the
+  // plan name in the list). May be empty -- the select still renders the
+  // "No plan" option in that case.
+  plans: Plan[];
 };
 
 function initialValues(props: Props) {
@@ -43,13 +48,28 @@ function initialValues(props: Props) {
       phone: props.member.phone,
       email: props.member.email ?? '',
       joinedOn: props.member.joined_on,
+      planId: props.member.plan_id ?? '',
     };
   }
-  return { name: '', phone: '', email: '', joinedOn: todayIN() };
+  return { name: '', phone: '', email: '', joinedOn: todayIN(), planId: '' };
+}
+
+// Compute joined_on + plan.duration_days; null when either side is missing
+// or the plan id no longer matches any known plan. Pure helper so submit
+// and the live preview agree.
+function computeExpiry(
+  planId: string,
+  joinedOn: string,
+  plans: Plan[],
+): string | null {
+  if (!planId || !joinedOn) return null;
+  const plan = plans.find((p) => p.id === planId);
+  if (!plan) return null;
+  return addDays(joinedOn, plan.duration_days);
 }
 
 export default function MemberFormDialog(props: Props) {
-  const { open, onOpenChange } = props;
+  const { open, onOpenChange, plans } = props;
   const { toast } = useToast();
   const isEdit = props.mode === 'edit';
   const memberId = props.mode === 'edit' ? props.member.id : null;
@@ -58,6 +78,7 @@ export default function MemberFormDialog(props: Props) {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [joinedOn, setJoinedOn] = useState('');
+  const [planId, setPlanId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,10 +92,15 @@ export default function MemberFormDialog(props: Props) {
     setPhone(init.phone);
     setEmail(init.email);
     setJoinedOn(init.joinedOn);
+    setPlanId(init.planId);
     setError(null);
     setSubmitting(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, memberId]);
+
+  // Live preview: recompute on every render. Cheap and avoids cache-staleness
+  // when plans prop updates (e.g., a plan was renamed in another tab).
+  const previewExpiry = computeExpiry(planId, joinedOn, plans);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -82,12 +108,15 @@ export default function MemberFormDialog(props: Props) {
     setSubmitting(true);
 
     if (props.mode === 'create') {
+      const expiry = computeExpiry(planId, joinedOn, plans);
       const result = await createMember({
         gymId: props.gymId,
         name,
         phone,
         email: email.trim() || null,
         joinedOn,
+        planId: planId || null,
+        currentExpiryDate: expiry,
       });
       setSubmitting(false);
       if (!result.ok) {
@@ -113,6 +142,23 @@ export default function MemberFormDialog(props: Props) {
     const trimmedEmail = email.trim() || null;
     if (trimmedEmail !== (props.member.email ?? null)) patch.email = trimmedEmail;
     if (joinedOn !== props.member.joined_on) patch.joinedOn = joinedOn;
+
+    // Plan + expiry: keep them in sync. If the user changed the plan OR the
+    // joined_on while a plan is set, recompute expiry to match. Clearing the
+    // plan only writes plan_id = null and leaves the existing expiry intact
+    // (mirrors the ON DELETE SET NULL semantics from 0005_plans.sql and the
+    // unassignPlan lib function).
+    const nextPlanId = planId || null;
+    const prevPlanId = props.member.plan_id;
+    const planChanged = nextPlanId !== prevPlanId;
+    const joinedChanged = joinedOn !== props.member.joined_on;
+    if (planChanged) patch.planId = nextPlanId;
+    if ((planChanged || joinedChanged) && nextPlanId) {
+      const recomputed = computeExpiry(planId, joinedOn, plans);
+      if (recomputed && recomputed !== props.member.current_expiry_date) {
+        patch.currentExpiryDate = recomputed;
+      }
+    }
 
     if (Object.keys(patch).length === 0) {
       setSubmitting(false);
@@ -209,6 +255,41 @@ export default function MemberFormDialog(props: Props) {
               sz="lg"
               required
             />
+          </FormField>
+          <FormField
+            id="member-plan"
+            label="Plan"
+            hint={
+              plans.length === 0
+                ? 'No plans yet — add one from the Plans page, then come back to assign it.'
+                : 'Assigning a plan sets the member’s expiry date automatically.'
+            }
+          >
+            <Select
+              id="member-plan"
+              value={planId}
+              onChange={(e) => setPlanId(e.target.value)}
+              disabled={plans.length === 0}
+            >
+              <option value="">No plan</option>
+              {plans.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.duration_days} days)
+                </option>
+              ))}
+            </Select>
+            {/* Live preview so the owner sees the new expiry before saving.
+                Two states: plan + valid joined_on -> show date; plan but
+                missing joined_on -> nothing (the required validator already
+                flags it on submit). */}
+            {previewExpiry ? (
+              <p
+                aria-live="polite"
+                className="mt-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300"
+              >
+                Sets expiry to {formatDateIN(previewExpiry)}.
+              </p>
+            ) : null}
           </FormField>
           <DialogFooter>
             <DialogClose asChild>

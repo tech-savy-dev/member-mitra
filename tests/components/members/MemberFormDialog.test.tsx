@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Member } from '../../../src/types/models';
+import type { Member, Plan } from '../../../src/types/models';
 
 const mocks = vi.hoisted(() => ({
   createMember: vi.fn(),
@@ -41,6 +41,25 @@ function memberRow(overrides: Partial<Member> = {}): Member {
   };
 }
 
+function planRow(overrides: Partial<Plan> = {}): Plan {
+  return {
+    id: 'p-1',
+    gym_id: 'g-1',
+    name: 'Monthly',
+    duration_days: 30,
+    price_inr: 1500,
+    created_at: '2026-05-15T00:00:00Z',
+    updated_at: '2026-05-15T00:00:00Z',
+    ...overrides,
+  };
+}
+
+const NO_PLANS: Plan[] = [];
+const TWO_PLANS: Plan[] = [
+  planRow({ id: 'p-monthly', name: 'Monthly', duration_days: 30, price_inr: 1500 }),
+  planRow({ id: 'p-quarterly', name: 'Quarterly', duration_days: 90, price_inr: 4000 }),
+];
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-05-15T12:00:00Z'));
@@ -57,13 +76,14 @@ afterEach(() => {
 // ─── CREATE MODE ───────────────────────────────────────────────────────────
 
 describe('MemberFormDialog mode=create — render', () => {
-  function renderCreate(overrides: { open?: boolean } = {}) {
+  function renderCreate(overrides: { open?: boolean; plans?: Plan[] } = {}) {
     return render(
       <MemberFormDialog
         mode="create"
         open={overrides.open ?? true}
         onOpenChange={() => {}}
         gymId="g-1"
+        plans={overrides.plans ?? NO_PLANS}
         onCreated={() => {}}
       />,
     );
@@ -95,6 +115,7 @@ describe('MemberFormDialog mode=create — submit', () => {
   function renderCreate(props: {
     onCreated?: (m: Member) => void;
     onOpenChange?: (open: boolean) => void;
+    plans?: Plan[];
   } = {}) {
     return render(
       <MemberFormDialog
@@ -102,6 +123,7 @@ describe('MemberFormDialog mode=create — submit', () => {
         open={true}
         onOpenChange={props.onOpenChange ?? (() => {})}
         gymId="gym-42"
+        plans={props.plans ?? NO_PLANS}
         onCreated={props.onCreated ?? (() => {})}
       />,
     );
@@ -128,6 +150,8 @@ describe('MemberFormDialog mode=create — submit', () => {
       phone: '9820014523',
       email: 'rohan@example.com',
       joinedOn: '2026-05-15',
+      planId: null,
+      currentExpiryDate: null,
     });
     expect(mocks.toast).toHaveBeenCalledWith(
       expect.objectContaining({ variant: 'success', title: 'Member added' }),
@@ -164,16 +188,87 @@ describe('MemberFormDialog mode=create — submit', () => {
   });
 });
 
+// ─── PLAN SELECT + EXPIRY PREVIEW ──────────────────────────────────────────
+
+describe('MemberFormDialog — plan select + expiry preview', () => {
+  function renderCreate(plans: Plan[]) {
+    return render(
+      <MemberFormDialog
+        mode="create"
+        open={true}
+        onOpenChange={() => {}}
+        gymId="gym-42"
+        plans={plans}
+        onCreated={() => {}}
+      />,
+    );
+  }
+
+  it('renders "No plan" + each plan in the select; disabled when plans is empty', () => {
+    renderCreate(NO_PLANS);
+    const select = screen.getByLabelText(/^plan/i) as HTMLSelectElement;
+    expect(select).toBeDisabled();
+    expect(select.value).toBe('');
+    // Hint copy nudges the owner to the Plans page.
+    expect(screen.getByText(/no plans yet/i)).toBeInTheDocument();
+  });
+
+  it('lists every plan as an option with name + duration', () => {
+    renderCreate(TWO_PLANS);
+    const select = screen.getByLabelText(/^plan/i) as HTMLSelectElement;
+    expect(select).toBeEnabled();
+    const optionTexts = Array.from(select.options).map((o) => o.textContent);
+    expect(optionTexts).toEqual(['No plan', 'Monthly (30 days)', 'Quarterly (90 days)']);
+  });
+
+  it('shows no expiry preview until both joined_on and a plan are set', () => {
+    renderCreate(TWO_PLANS);
+    // Defaults: joined_on = today (2026-05-15), plan = '' -> no preview.
+    expect(screen.queryByText(/sets expiry to/i)).not.toBeInTheDocument();
+  });
+
+  it('updates the preview live when the plan changes', () => {
+    renderCreate(TWO_PLANS);
+    fireEvent.change(screen.getByLabelText(/^plan/i), { target: { value: 'p-monthly' } });
+    // 2026-05-15 + 30 = 2026-06-14 -> 14/06/2026 in DD/MM/YYYY.
+    expect(screen.getByText(/sets expiry to 14\/06\/2026/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^plan/i), { target: { value: 'p-quarterly' } });
+    // 2026-05-15 + 90 = 2026-08-13.
+    expect(screen.getByText(/sets expiry to 13\/08\/2026/i)).toBeInTheDocument();
+  });
+
+  it('updates the preview live when joined_on changes', () => {
+    renderCreate(TWO_PLANS);
+    fireEvent.change(screen.getByLabelText(/^plan/i), { target: { value: 'p-monthly' } });
+    fireEvent.change(screen.getByLabelText(/^joined on/i), { target: { value: '2026-06-01' } });
+    expect(screen.getByText(/sets expiry to 01\/07\/2026/i)).toBeInTheDocument();
+  });
+
+  it('on create with a plan: sends planId + computed currentExpiryDate', async () => {
+    mocks.createMember.mockResolvedValue({ ok: true, data: memberRow() });
+    renderCreate(TWO_PLANS);
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'Rohan Sharma' } });
+    fireEvent.change(screen.getByLabelText(/^phone/i), { target: { value: '9820014523' } });
+    fireEvent.change(screen.getByLabelText(/^plan/i), { target: { value: 'p-quarterly' } });
+    fireEvent.click(screen.getByRole('button', { name: /^add member$/i }));
+    await waitFor(() => expect(mocks.createMember).toHaveBeenCalled());
+    const payload = mocks.createMember.mock.calls[0][0];
+    expect(payload.planId).toBe('p-quarterly');
+    expect(payload.currentExpiryDate).toBe('2026-08-13');
+  });
+});
+
 // ─── EDIT MODE ─────────────────────────────────────────────────────────────
 
 describe('MemberFormDialog mode=edit — render', () => {
-  function renderEdit(member: Member) {
+  function renderEdit(member: Member, plans: Plan[] = NO_PLANS) {
     return render(
       <MemberFormDialog
         mode="edit"
         open={true}
         onOpenChange={() => {}}
         member={member}
+        plans={plans}
         onUpdated={() => {}}
       />,
     );
@@ -211,6 +306,7 @@ describe('MemberFormDialog mode=edit — submit', () => {
     member: Member;
     onUpdated?: (m: Member) => void;
     onOpenChange?: (open: boolean) => void;
+    plans?: Plan[];
   }) {
     return render(
       <MemberFormDialog
@@ -218,6 +314,7 @@ describe('MemberFormDialog mode=edit — submit', () => {
         open={true}
         onOpenChange={props.onOpenChange ?? (() => {})}
         member={props.member}
+        plans={props.plans ?? NO_PLANS}
         onUpdated={props.onUpdated ?? (() => {})}
       />,
     );
@@ -298,5 +395,70 @@ describe('MemberFormDialog mode=edit — submit', () => {
     expect(within(alert).getByText(/already exists/i)).toBeInTheDocument();
     expect(onUpdated).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it('pre-fills the plan select from member.plan_id', () => {
+    const member = memberRow({ plan_id: 'p-monthly' });
+    renderEdit({ member, plans: TWO_PLANS });
+    expect((screen.getByLabelText(/^plan/i) as HTMLSelectElement).value).toBe('p-monthly');
+  });
+
+  it('assigning a plan sends planId + recomputed expiry in the patch', async () => {
+    const member = memberRow({
+      joined_on: '2026-05-15',
+      plan_id: null,
+      current_expiry_date: null,
+    });
+    mocks.updateMember.mockResolvedValue({
+      ok: true,
+      data: { ...member, plan_id: 'p-monthly', current_expiry_date: '2026-06-14' },
+    });
+    renderEdit({ member, plans: TWO_PLANS });
+    fireEvent.change(screen.getByLabelText(/^plan/i), { target: { value: 'p-monthly' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(mocks.updateMember).toHaveBeenCalled());
+    expect(mocks.updateMember).toHaveBeenCalledWith('m-1', {
+      planId: 'p-monthly',
+      currentExpiryDate: '2026-06-14',
+    });
+  });
+
+  it('changing only joined_on while a plan is assigned recomputes expiry', async () => {
+    const member = memberRow({
+      joined_on: '2026-05-15',
+      plan_id: 'p-monthly',
+      current_expiry_date: '2026-06-14',
+    });
+    mocks.updateMember.mockResolvedValue({
+      ok: true,
+      data: { ...member, joined_on: '2026-06-01', current_expiry_date: '2026-07-01' },
+    });
+    renderEdit({ member, plans: TWO_PLANS });
+    fireEvent.change(screen.getByLabelText(/^joined on/i), { target: { value: '2026-06-01' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(mocks.updateMember).toHaveBeenCalled());
+    const payload = mocks.updateMember.mock.calls[0][1];
+    expect(payload).toEqual({ joinedOn: '2026-06-01', currentExpiryDate: '2026-07-01' });
+    // planId is NOT in the patch because the plan didn't change.
+    expect(payload).not.toHaveProperty('planId');
+  });
+
+  it('clearing the plan sends planId=null without touching expiry (SET NULL semantics)', async () => {
+    const member = memberRow({
+      joined_on: '2026-05-15',
+      plan_id: 'p-monthly',
+      current_expiry_date: '2026-06-14',
+    });
+    mocks.updateMember.mockResolvedValue({
+      ok: true,
+      data: { ...member, plan_id: null },
+    });
+    renderEdit({ member, plans: TWO_PLANS });
+    fireEvent.change(screen.getByLabelText(/^plan/i), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(mocks.updateMember).toHaveBeenCalled());
+    const payload = mocks.updateMember.mock.calls[0][1];
+    expect(payload).toEqual({ planId: null });
+    expect(payload).not.toHaveProperty('currentExpiryDate');
   });
 });
