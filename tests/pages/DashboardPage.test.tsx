@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type { ReactNode } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthState } from '../../src/hooks/useAuth';
@@ -12,6 +13,36 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../src/hooks/useAuth', () => ({ useAuth: mocks.useAuth }));
 vi.mock('../../src/lib/members', () => ({ listMembers: mocks.listMembers }));
+
+// JSDOM has no ResizeObserver, and recharts SVG bloats snapshots. Stub the
+// pieces DashboardPage imports with passthrough divs so chart cards render
+// their headers / aria labels without exploding the test output.
+vi.mock('recharts', () => {
+  // Pass children through so the chart card layout still renders, but the
+  // chart components themselves (LineChart / PieChart) swallow their
+  // recharts-internal SVG children (defs, linearGradient, Cell, etc.) so
+  // React doesn't warn about <defs> / <linearGradient> rendered into a div.
+  const Passthrough = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const ChartHost = () => null;
+  return {
+    ResponsiveContainer: Passthrough,
+    LineChart: ChartHost,
+    Line: () => null,
+    XAxis: () => null,
+    YAxis: () => null,
+    Tooltip: () => null,
+    Legend: () => null,
+    PieChart: ChartHost,
+    Pie: () => null,
+    Cell: () => null,
+  };
+});
+
+// DashboardPage now reads `useTheme()`. Stub it -- ThemeProvider would need
+// real DOM + localStorage, which is overkill for these assertions.
+vi.mock('../../src/components/ThemeProvider', () => ({
+  useTheme: () => ({ mode: 'light', resolved: 'light', setMode: () => {}, toggle: () => {} }),
+}));
 
 import DashboardPage from '../../src/pages/DashboardPage';
 
@@ -137,7 +168,8 @@ describe('DashboardPage — Active members KPI', () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listMembers.mockReturnValue(new Promise(() => {}));
     renderDashboard();
-    expect(screen.getByText('…')).toBeInTheDocument();
+    // Both KPI tiles share the same loading state.
+    expect(screen.getAllByText('…').length).toBeGreaterThanOrEqual(2);
   });
 
   it('counts only members whose derived status is "active"', async () => {
@@ -169,7 +201,95 @@ describe('DashboardPage — Active members KPI', () => {
     });
     renderDashboard();
     await waitFor(() => {
-      expect(screen.getByText('—')).toBeInTheDocument();
+      // Both KPI tiles share the same error state.
+      expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+    });
+  });
+});
+
+describe('DashboardPage — Expiring this week KPI', () => {
+  // Today (IST) is 2026-05-15 in this block. Window = [today, today+7].
+  it('counts members expiring within the next 7 days inclusive of today', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [
+        // expires today -> counted as expiring (and active)
+        makeMember({ id: '1', current_expiry_date: '2026-05-15', status: 'active' }),
+        // expires in 7 days -> counted (last day of the window)
+        makeMember({ id: '2', current_expiry_date: '2026-05-22', status: 'active' }),
+        // expires in 8 days -> NOT counted (day after the window)
+        makeMember({ id: '3', current_expiry_date: '2026-05-23', status: 'active' }),
+        // far future -> NOT counted
+        makeMember({ id: '4', current_expiry_date: '2027-01-01', status: 'active' }),
+        // past expiry -> NOT counted (already expired)
+        makeMember({ id: '5', current_expiry_date: '2026-05-14', status: 'active' }),
+        // paused within window -> NOT counted (manual hold)
+        makeMember({ id: '6', current_expiry_date: '2026-05-18', status: 'paused' }),
+        // NULL expiry -> NOT counted
+        makeMember({ id: '7', current_expiry_date: null, status: 'active' }),
+      ],
+    });
+    renderDashboard();
+    // Active = 4 (ids 1, 2, 3, 4, 7 -> derived active = 5? wait, id 5 expired)
+    // Active derived: 1 (today, future-of-today inclusive), 2, 3, 4, 7 (NULL expiry, stored active)
+    // = 5 active. Expiring = 2 (ids 1 and 2).
+    await awaitActiveCount('5');
+    expect(screen.getByText('2')).toBeInTheDocument();
+  });
+
+  it('shows 0 when no members are within the expiry window', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [
+        makeMember({ id: '1', current_expiry_date: '2026-12-01', status: 'active' }),
+        makeMember({ id: '2', current_expiry_date: null, status: 'active' }),
+      ],
+    });
+    renderDashboard();
+    // Active = 2, Expiring = 0. Placeholder revenue/pending tiles show '₹0'
+    // (a different text node), so '0' alone uniquely identifies the expiring
+    // KPI value.
+    await awaitActiveCount('2');
+    expect(screen.getByText('0')).toBeInTheDocument();
+  });
+});
+
+describe('DashboardPage — Analytics charts', () => {
+  it('renders both chart cards with headers + accessible labels', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    renderDashboard();
+    await awaitActiveCount('0');
+    expect(screen.getByRole('heading', { name: /member growth/i })).toBeInTheDocument();
+    expect(
+      screen.getByText(/cumulative members over the last 6 months/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /payment methods/i })).toBeInTheDocument();
+    // Charts expose role=img with an accessible label so screen readers
+    // announce them even when the SVG is otherwise opaque.
+    expect(screen.getByRole('img', { name: /member growth chart/i })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /payment methods chart/i })).toBeInTheDocument();
+  });
+
+  it('shows a chart placeholder copy while data is loading', () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockReturnValue(new Promise(() => {}));
+    renderDashboard();
+    // Member growth waits on the fetch; payment methods is placeholder data
+    // and renders straight away, so only the line chart shows "Loading…".
+    expect(screen.getByText(/loading chart…/i)).toBeInTheDocument();
+  });
+
+  it('shows a chart error copy when listMembers fails', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({
+      ok: false,
+      error: { code: 'network', message: 'Network down.' },
+    });
+    renderDashboard();
+    await waitFor(() => {
+      expect(screen.getByText(/could not load chart data/i)).toBeInTheDocument();
     });
   });
 });

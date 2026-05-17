@@ -2,7 +2,7 @@
 // renders only the page-specific content.
 
 import { Activity, AlertCircle, Clock, IndianRupee, Users } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import PageEmptyState from '../components/layout/PageEmptyState';
 import PageHeader from '../components/layout/PageHeader';
@@ -10,20 +10,36 @@ import StatCard from '../components/StatCard';
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui';
 import { useAuth } from '../hooks/useAuth';
 import { listMembers } from '../lib/members';
-import { computeMemberStatus } from '../utils/members';
+import { todayIN } from '../utils/date';
+import {
+  deriveKpis,
+  monthlyMemberGrowth,
+  type KpiCounts,
+  type MonthBucket,
+} from '../utils/dashboard';
 
-// Derived status -- never the raw column -- so the dashboard agrees with the
-// Members list (which also uses computeMemberStatus). Otherwise a member
-// whose plan lapsed overnight still inflates the count until the daily cron
-// flips members.status.
-type ActiveCountState =
+// Recharts is ~110 KB gzipped. Lazy-loading the analytics section keeps it
+// out of the main bundle so the dashboard's KPI tiles paint quickly, and
+// other routes never pay the recharts cost. The chart code lives in
+// src/components/dashboard/DashboardAnalytics.tsx.
+const DashboardAnalytics = lazy(() => import('../components/dashboard/DashboardAnalytics'));
+
+// Window for the "Expiring this week" tile. 7 inclusive of today => members
+// expiring today through today+7 (8 calendar days). Kept here, not in the
+// predicate, so the reminder cron (Step 6) can reuse the predicate with its
+// own lead time without inheriting a dashboard-specific default.
+const EXPIRING_SOON_DAYS = 7;
+
+// Both KPIs and the growth chart derive from a single listMembers() fetch so
+// the tiles + chart can't disagree against a stale snapshot.
+type DashboardState =
   | { kind: 'loading' }
-  | { kind: 'ready'; value: number }
+  | { kind: 'ready'; kpis: KpiCounts; growth: MonthBucket[] }
   | { kind: 'error' };
 
 export default function DashboardPage() {
   const auth = useAuth();
-  const [activeCount, setActiveCount] = useState<ActiveCountState>({ kind: 'loading' });
+  const [state, setState] = useState<DashboardState>({ kind: 'loading' });
 
   useEffect(() => {
     if (auth.status !== 'authenticated') return;
@@ -32,13 +48,12 @@ export default function DashboardPage() {
       const result = await listMembers();
       if (cancelled) return;
       if (result.ok) {
-        const count = result.data.reduce(
-          (n, m) => (computeMemberStatus(m) === 'active' ? n + 1 : n),
-          0,
-        );
-        setActiveCount({ kind: 'ready', value: count });
+        const today = todayIN();
+        const kpis = deriveKpis(result.data, today, EXPIRING_SOON_DAYS);
+        const growth = monthlyMemberGrowth(result.data, today);
+        setState({ kind: 'ready', kpis, growth });
       } else {
-        setActiveCount({ kind: 'error' });
+        setState({ kind: 'error' });
       }
     })();
     return () => {
@@ -50,12 +65,24 @@ export default function DashboardPage() {
 
   const firstName = auth.profile.full_name.split(' ')[0];
 
-  const activeValue =
-    activeCount.kind === 'ready'
-      ? String(activeCount.value)
-      : activeCount.kind === 'loading'
-        ? '…'
-        : '—';
+  const formatKpi = (pick: (s: Extract<DashboardState, { kind: 'ready' }>) => number): string => {
+    if (state.kind === 'ready') return String(pick(state));
+    if (state.kind === 'loading') return '…';
+    return '—';
+  };
+
+  const activeValue = formatKpi((s) => s.kpis.activeCount);
+  const expiringValue = formatKpi((s) => s.kpis.expiringCount);
+
+  // Pass-through props for the lazy analytics section. Keeping the shape
+  // discriminated by `state` mirrors the local DashboardState union so the
+  // child can stay dumb -- no fetching, no derivation -- just rendering.
+  const analyticsProps =
+    state.kind === 'ready'
+      ? ({ state: 'ready', growth: state.growth } as const)
+      : state.kind === 'loading'
+        ? ({ state: 'loading' } as const)
+        : ({ state: 'error' } as const);
 
   return (
     <>
@@ -69,10 +96,14 @@ export default function DashboardPage() {
         aria-label="At a glance"
       >
         <StatCard label="Active members" value={activeValue} icon={Users} tone="primary" />
-        <StatCard label="Expiring this week" value="0" icon={Clock} tone="warning" />
+        <StatCard label="Expiring this week" value={expiringValue} icon={Clock} tone="warning" />
         <StatCard label="Monthly revenue" value="₹0" icon={IndianRupee} tone="success" />
         <StatCard label="Pending payments" value="₹0" icon={AlertCircle} tone="danger" />
       </section>
+
+      <Suspense fallback={<AnalyticsFallback />}>
+        <DashboardAnalytics {...analyticsProps} />
+      </Suspense>
 
       <Card>
         <CardHeader>
@@ -95,5 +126,25 @@ export default function DashboardPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+// Skeleton-shaped fallback that matches the analytics row footprint so the
+// dashboard doesn't visibly reflow when the lazy chunk arrives.
+function AnalyticsFallback() {
+  return (
+    <section
+      className="mb-8 grid gap-4 lg:grid-cols-3"
+      aria-label="Analytics loading"
+    >
+      <div
+        className="lg:col-span-2 h-80 rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900"
+        aria-hidden="true"
+      />
+      <div
+        className="h-80 rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900"
+        aria-hidden="true"
+      />
+    </section>
   );
 }

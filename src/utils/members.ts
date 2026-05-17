@@ -25,3 +25,40 @@ export function computeMemberStatus(member: Member): MemberStatus {
   if (days < 0) return 'expired';
   return 'active';
 }
+
+// True when `member.current_expiry_date` falls in the inclusive window
+// [todayYMD, todayYMD + days]. Pure function -- `todayYMD` is passed in
+// (YYYY-MM-DD, gym-local) so callers control "what day is it" and tests don't
+// need fake timers. Dashboard passes `todayIN()`; the reminder cron will pass
+// the gym's calendar day at run time.
+//
+// Returns false for:
+//   - stored 'paused' (manual hold; "expiring" is meaningless)
+//   - NULL expiry (member has no plan yet)
+//   - past expiry (already expired -- different bucket)
+//   - malformed date strings on either side
+//
+// Stored 'expired' with a future expiry IS reported as expiring -- the date
+// is authoritative; the column lags the cron. Matches computeMemberStatus.
+export function isExpiringInDays(
+  member: Member,
+  days: number,
+  todayYMD: string,
+): boolean {
+  if (member.status === 'paused') return false;
+  if (!member.current_expiry_date) return false;
+
+  const today = parseYMDtoUTC(todayYMD);
+  const expiry = parseYMDtoUTC(member.current_expiry_date);
+  if (today === null || expiry === null) return false;
+
+  const diffDays = Math.round((expiry - today) / 86_400_000);
+  return diffDays >= 0 && diffDays <= days;
+}
+
+function parseYMDtoUTC(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  return Date.UTC(Number(y), Number(mo) - 1, Number(d));
+}
