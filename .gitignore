@@ -14,3 +14,11 @@ playwright-report
 test-results
 tests/e2e/screenshots
 *.log
+
+# TypeScript incremental build cache + emit from referenced projects
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Claude Code per-user settings (project-shared settings.json IS tracked)
+.claude/settings.local.json
