@@ -10,11 +10,84 @@ const mocks = vi.hoisted(() => ({
   useAuth: vi.fn<() => AuthState>(),
   listMembers: vi.fn(),
   listPlans: vi.fn(),
+  bulkInsertMembers: vi.fn(),
 }));
 
 vi.mock('../../src/hooks/useAuth', () => ({ useAuth: mocks.useAuth }));
-vi.mock('../../src/lib/members', () => ({ listMembers: mocks.listMembers }));
+vi.mock('../../src/lib/members', () => ({
+  listMembers: mocks.listMembers,
+  bulkInsertMembers: mocks.bulkInsertMembers,
+}));
 vi.mock('../../src/lib/plans', () => ({ listPlans: mocks.listPlans }));
+// Lazy-loaded by the page. Stub exposes the ctx it received via data-attrs so
+// tests can assert the parent computed it from loaded plans + members, and a
+// "submit" button so tests can drive submitImport + onImported without
+// rendering the real dropzone / preview / state machine.
+vi.mock('../../src/components/members/BulkImportDialog', () => ({
+  default: ({
+    open,
+    ctx,
+    submitImport,
+    onImported,
+  }: {
+    open: boolean;
+    ctx: {
+      plansByName: Map<string, string>;
+      existingPhones: Set<string>;
+      countryCode: string;
+    };
+    submitImport: (
+      rows: Array<{
+        name: string;
+        phone: string;
+        email: string | null;
+        plan_id: string | null;
+        current_expiry_date: string | null;
+      }>,
+    ) => Promise<{
+      inserted: unknown[];
+      rejected: unknown[];
+      batchesProcessed: number;
+    }>;
+    onImported?: (summary: {
+      inserted: unknown[];
+      rejected: unknown[];
+      parseErrors: unknown[];
+      batchesProcessed: number;
+    }) => void;
+  }) =>
+    open ? (
+      <div
+        data-testid="bulk-import-dialog-stub"
+        data-plan-name-count={ctx.plansByName.size}
+        data-existing-phone-count={ctx.existingPhones.size}
+        data-country={ctx.countryCode}
+      >
+        <button
+          type="button"
+          onClick={async () => {
+            const result = await submitImport([
+              {
+                name: 'Imported Member',
+                phone: '+919900000001',
+                email: null,
+                plan_id: null,
+                current_expiry_date: null,
+              },
+            ]);
+            onImported?.({
+              inserted: result.inserted,
+              rejected: result.rejected,
+              parseErrors: [],
+              batchesProcessed: result.batchesProcessed,
+            });
+          }}
+        >
+          bulk-submit
+        </button>
+      </div>
+    ) : null,
+}));
 // The form dialog is exercised in its own test file. Render a stub here so
 // this file stays focused on list-state behavior + parent wiring. The stub
 // surfaces the count of plans it was passed so we can assert the parent
@@ -131,6 +204,7 @@ beforeEach(() => {
   mocks.useAuth.mockReset();
   mocks.listMembers.mockReset();
   mocks.listPlans.mockReset();
+  mocks.bulkInsertMembers.mockReset();
   // Sane default so any test that doesn't care about plans still loads
   // cleanly. Tests that *do* care override per-call.
   mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
@@ -257,19 +331,20 @@ describe('MembersPage', () => {
     });
     renderPage();
 
-    // The desktop table is rendered (sm:hidden hides the mobile list); both
-    // copies of the data exist in JSDOM though, so query within the table to
-    // disambiguate.
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText('Rohan Sharma')).toBeInTheDocument();
-    expect(within(table).getByText('+919820014523')).toBeInTheDocument();
-    expect(within(table).getByText('15/01/2026')).toBeInTheDocument();
-    expect(within(table).getByText('15/06/2026')).toBeInTheDocument();
+    // Members is now a rich-row list (no <table>). Scope to the
+    // aria-label="Members" list. Mobile + desktop both render in JSDOM (CSS
+    // hides one or the other), so we use getAllByText where needed.
+    const list = await screen.findByRole('list', { name: /^members$/i });
+    expect(within(list).getByText('Rohan Sharma')).toBeInTheDocument();
+    expect(within(list).getByText('+919820014523')).toBeInTheDocument();
+    // joined date "15/01/2026" does not surface on the rich row (we surface
+    // only the expiry); skipping joined-date assertion.
+    expect(within(list).getAllByText(/15\/06\/2026/).length).toBeGreaterThan(0);
     // expiry 15/06/2026 is in the future (system time 15/05/2026) -> active pill
-    expect(within(table).getByText('Active')).toBeInTheDocument();
+    expect(within(list).getByText('Active')).toBeInTheDocument();
   });
 
-  it('shows the plan name in the Plan column when assigned, "No plan" when not', async () => {
+  it('shows the plan name in the row when assigned, "No plan" when not', async () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listMembers.mockResolvedValue({
       ok: true,
@@ -283,9 +358,9 @@ describe('MembersPage', () => {
       data: [makePlan({ id: 'p-1', name: 'Monthly' })],
     });
     renderPage();
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText('Monthly')).toBeInTheDocument();
-    expect(within(table).getByText('No plan')).toBeInTheDocument();
+    const list = await screen.findByRole('list', { name: /^members$/i });
+    expect(within(list).getByText('Monthly')).toBeInTheDocument();
+    expect(within(list).getByText('No plan')).toBeInTheDocument();
   });
 
   it('falls back to "Unknown plan" when plan_id points to a missing plan (RLS/stale)', async () => {
@@ -296,8 +371,8 @@ describe('MembersPage', () => {
     });
     mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
     renderPage();
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText(/unknown plan/i)).toBeInTheDocument();
+    const list = await screen.findByRole('list', { name: /^members$/i });
+    expect(within(list).getByText(/unknown plan/i)).toBeInTheDocument();
   });
 
   it('passes loaded plans to the form dialog stub', async () => {
@@ -325,7 +400,7 @@ describe('MembersPage', () => {
     await waitFor(() => {
       expect(screen.getByText(/plans fetch failed/i)).toBeInTheDocument();
     });
-    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: /^members$/i })).not.toBeInTheDocument();
   });
 
   it('shows "Expired" pill for a member whose expiry is in the past', async () => {
@@ -341,8 +416,8 @@ describe('MembersPage', () => {
       ],
     });
     renderPage();
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText('Expired')).toBeInTheDocument();
+    const list = await screen.findByRole('list', { name: /^members$/i });
+    expect(within(list).getByText('Expired')).toBeInTheDocument();
   });
 
   it('shows the error state with a retry button when listMembers fails', async () => {
@@ -375,5 +450,117 @@ describe('MembersPage', () => {
       expect(screen.getByText(/no members yet/i)).toBeInTheDocument();
     });
     expect(mocks.listMembers).toHaveBeenCalledTimes(2);
+  });
+
+  // ─── bulk import wiring (step 3.3) ───────────────────────────────────────
+
+  it('shows a Bulk import button in the header that opens the lazy dialog with derived ctx', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [
+        makeMember({ id: 'm-1', phone: '+919820000001' }),
+        makeMember({ id: 'm-2', phone: '+919820000002' }),
+      ],
+    });
+    mocks.listPlans.mockResolvedValue({
+      ok: true,
+      data: [makePlan({ id: 'p-1', name: 'Monthly' })],
+    });
+
+    renderPage();
+    const bulkButton = await screen.findByRole('button', { name: /bulk import/i });
+    fireEvent.click(bulkButton);
+    // Lazy boundary -> need to wait for the stub to appear.
+    const stub = await screen.findByTestId('bulk-import-dialog-stub');
+    expect(stub).toHaveAttribute('data-plan-name-count', '1');
+    expect(stub).toHaveAttribute('data-existing-phone-count', '2');
+    expect(stub).toHaveAttribute('data-country', 'IN');
+  });
+
+  it('wires submitImport to bulkInsertMembers with the authenticated gym id', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({ ok: true, data: [] });
+    mocks.bulkInsertMembers.mockResolvedValue({
+      inserted: [
+        {
+          name: 'Imported Member',
+          phone: '+919900000001',
+          email: null,
+          plan_id: null,
+          current_expiry_date: null,
+        },
+      ],
+      rejected: [],
+      batchesProcessed: 1,
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /bulk import/i }));
+    const submit = await screen.findByRole('button', { name: /bulk-submit/i });
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(mocks.bulkInsertMembers).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.bulkInsertMembers).toHaveBeenCalledWith(
+      'g1',
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'Imported Member',
+          phone: '+919900000001',
+        }),
+      ]),
+    );
+  });
+
+  it('refetches members after onImported fires (newly inserted rows appear)', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    // First load: empty. After import: one new member.
+    mocks.listMembers
+      .mockResolvedValueOnce({ ok: true, data: [] })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: [
+          makeMember({
+            id: 'm-new',
+            name: 'Newly Imported',
+            phone: '+919900000001',
+          }),
+        ],
+      });
+    mocks.bulkInsertMembers.mockResolvedValue({
+      inserted: [
+        {
+          name: 'Imported Member',
+          phone: '+919900000001',
+          email: null,
+          plan_id: null,
+          current_expiry_date: null,
+        },
+      ],
+      rejected: [],
+      batchesProcessed: 1,
+    });
+
+    renderPage();
+    await screen.findByText(/no members yet/i);
+    fireEvent.click(await screen.findByRole('button', { name: /bulk import/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /bulk-submit/i }));
+    // onImported triggers load() -> listMembers called twice (initial + reload)
+    await waitFor(() => {
+      expect(mocks.listMembers).toHaveBeenCalledTimes(2);
+    });
+    // The freshly-fetched member should now be visible in the rich-row list.
+    const list = await screen.findByRole('list', { name: /^members$/i });
+    expect(within(list).getByText('Newly Imported')).toBeInTheDocument();
+  });
+
+  it('does not render the bulk-import dialog (and does not load its chunk) until the button is clicked', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listMembers.mockResolvedValue({ ok: true, data: [] });
+    renderPage();
+    await screen.findByText(/no members yet/i);
+    // Before clicking, the stub is not mounted.
+    expect(screen.queryByTestId('bulk-import-dialog-stub')).not.toBeInTheDocument();
   });
 });

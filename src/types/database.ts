@@ -42,6 +42,7 @@ export type Database = {
           id: string
           name: string
           owner_email: string
+          owner_phone: string
           plan_type: string
         }
         Insert: {
@@ -51,6 +52,7 @@ export type Database = {
           id?: string
           name: string
           owner_email: string
+          owner_phone?: string
           plan_type?: string
         }
         Update: {
@@ -60,6 +62,7 @@ export type Database = {
           id?: string
           name?: string
           owner_email?: string
+          owner_phone?: string
           plan_type?: string
         }
         Relationships: []
@@ -114,6 +117,142 @@ export type Database = {
           },
           {
             foreignKeyName: "members_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      message_log: {
+        Row: {
+          created_at: string
+          error: string | null
+          gym_id: string
+          id: string
+          member_id: string
+          provider_message_id: string | null
+          sent_at: string
+          sent_on: string
+          status: string
+          type: string
+        }
+        Insert: {
+          created_at?: string
+          error?: string | null
+          gym_id: string
+          id?: string
+          member_id: string
+          provider_message_id?: string | null
+          sent_at?: string
+          sent_on?: string
+          status: string
+          type: string
+        }
+        Update: {
+          created_at?: string
+          error?: string | null
+          gym_id?: string
+          id?: string
+          member_id?: string
+          provider_message_id?: string | null
+          sent_at?: string
+          sent_on?: string
+          status?: string
+          type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "message_log_gym_id_fkey"
+            columns: ["gym_id"]
+            isOneToOne: false
+            referencedRelation: "gyms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "message_log_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payments: {
+        Row: {
+          amount_paise: number
+          created_at: string
+          currency: string
+          expires_at: string | null
+          gym_id: string
+          id: string
+          member_id: string
+          method: string | null
+          paid_on: string | null
+          plan_id: string | null
+          provider: string | null
+          provider_link_id: string | null
+          provider_payment_id: string | null
+          reference_id: string | null
+          short_url: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          amount_paise: number
+          created_at?: string
+          currency?: string
+          expires_at?: string | null
+          gym_id: string
+          id?: string
+          member_id: string
+          method?: string | null
+          paid_on?: string | null
+          plan_id?: string | null
+          provider?: string | null
+          provider_link_id?: string | null
+          provider_payment_id?: string | null
+          reference_id?: string | null
+          short_url?: string | null
+          status: string
+          updated_at?: string
+        }
+        Update: {
+          amount_paise?: number
+          created_at?: string
+          currency?: string
+          expires_at?: string | null
+          gym_id?: string
+          id?: string
+          member_id?: string
+          method?: string | null
+          paid_on?: string | null
+          plan_id?: string | null
+          provider?: string | null
+          provider_link_id?: string | null
+          provider_payment_id?: string | null
+          reference_id?: string | null
+          short_url?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payments_gym_id_fkey"
+            columns: ["gym_id"]
+            isOneToOne: false
+            referencedRelation: "gyms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payments_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "members"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payments_plan_id_fkey"
             columns: ["plan_id"]
             isOneToOne: false
             referencedRelation: "plans"

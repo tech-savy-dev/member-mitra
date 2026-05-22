@@ -18,3 +18,24 @@ export type MemberStatus = 'active' | 'expired' | 'paused';
 export type Plan = Database['public']['Tables']['plans']['Row'];
 export type PlanInsert = Database['public']['Tables']['plans']['Insert'];
 export type PlanUpdate = Database['public']['Tables']['plans']['Update'];
+
+export type Payment = Database['public']['Tables']['payments']['Row'];
+
+// Payment row joined with the member's name + plan's name. The list page
+// renders these alongside the raw payment fields; doing the join at the DB
+// boundary keeps the page free of N+1 lookups.
+export type PaymentWithRefs = Payment & {
+  members: { name: string } | null;
+  plans: { name: string } | null;
+};
+
+// Locked taxonomy from payments.status CHECK (migration 0009).
+export type PaymentStatus = 'pending' | 'paid' | 'expired' | 'cancelled' | 'failed';
+// Locked taxonomy from payments.method CHECK.
+export type PaymentMethod = 'razorpay' | 'cash' | 'upi' | 'other';
+
+export type MessageLog = Database['public']['Tables']['message_log']['Row'];
+
+export type MessageLogWithRefs = MessageLog & {
+  members: { name: string } | null;
+};

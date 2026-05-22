@@ -3,7 +3,6 @@ import type { Member } from '../../src/types/models';
 import {
   deriveKpis,
   monthlyMemberGrowth,
-  paymentMethodBreakdown,
 } from '../../src/utils/dashboard';
 
 // deriveKpis -> computeMemberStatus -> daysFromToday uses new Date() under
@@ -141,11 +140,5 @@ describe('monthlyMemberGrowth', () => {
   });
 });
 
-describe('paymentMethodBreakdown', () => {
-  it('returns three slices summing to 100 (placeholder until Step 7)', () => {
-    const slices = paymentMethodBreakdown();
-    expect(slices).toHaveLength(3);
-    expect(slices.map((s) => s.method)).toEqual(['UPI', 'Cash', 'Card']);
-    expect(slices.reduce((acc, s) => acc + s.value, 0)).toBe(100);
-  });
-});
+// Step 9.4: paymentMethodBreakdown removed from utils/dashboard. Real
+// aggregation lives at src/lib/paymentsAggregates.ts (covered separately).

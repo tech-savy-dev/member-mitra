@@ -2,6 +2,8 @@ import { Building2, LogOut } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PageHeader from '../components/layout/PageHeader';
+import PageShell from '../components/layout/PageShell';
+import OwnerPhoneCard from '../components/settings/OwnerPhoneCard';
 import {
   Button,
   Card,
@@ -26,13 +28,15 @@ export default function SettingsPage() {
     navigate('/login', { replace: true });
   }
 
-  return (
-    <>
-      <PageHeader
-        title="Settings"
-        description="Gym profile, billing, integrations. Most of these arrive in later steps."
-      />
+  const header = (
+    <PageHeader
+      title="Settings"
+      description="Gym profile, billing, integrations. Most of these arrive in later steps."
+    />
+  );
 
+  return (
+    <PageShell header={header}>
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
@@ -40,7 +44,7 @@ export default function SettingsPage() {
               <Building2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
               Gym profile
             </CardTitle>
-            <CardDescription>Read-only for now. Editing lands in step 10.</CardDescription>
+            <CardDescription>Read-only for now. Editing lands in a later step.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 pb-8">
             <div>
@@ -70,7 +74,9 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <OwnerPhoneCard gym={auth.gym} />
+
+        <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <LogOut className="h-4 w-4 text-rose-600 dark:text-rose-400" aria-hidden="true" />
@@ -90,6 +96,6 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
       </div>
-    </>
+    </PageShell>
   );
 }

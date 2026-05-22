@@ -204,23 +204,29 @@ describe('PlansPage', () => {
       ],
     });
     renderPage();
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText('Annual Pro')).toBeInTheDocument();
-    expect(within(table).getByText('365 days')).toBeInTheDocument();
+    // 9.x: Plans is now a card grid (no <table>). Each card lives inside the
+    // `aria-label="Plans"` list. Scope queries to that list.
+    const list = await screen.findByRole('list', { name: /^plans$/i });
+    expect(within(list).getByText('Annual Pro')).toBeInTheDocument();
+    // 365 days surfaces both as a chip ("1 year") and the underlying caption
+    // ("365 days"). The caption is the canonical day-count -- assert on it.
+    expect(within(list).getByText('365 days')).toBeInTheDocument();
     // 100000 in en-IN with INR currency = ₹1,00,000 (lakh grouping)
-    expect(within(table).getByText('₹1,00,000')).toBeInTheDocument();
-    expect(within(table).getByText('15/05/2026')).toBeInTheDocument();
+    expect(within(list).getByText('₹1,00,000')).toBeInTheDocument();
+    expect(within(list).getByText(/15\/05\/2026/)).toBeInTheDocument();
   });
 
-  it('singularizes "1 day" in the duration cell', async () => {
+  it('singularizes "1 day" in the duration chip', async () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listPlans.mockResolvedValue({
       ok: true,
       data: [makePlan({ id: 'p-1', duration_days: 1 })],
     });
     renderPage();
-    const table = await screen.findByRole('table');
-    expect(within(table).getByText('1 day')).toBeInTheDocument();
+    const list = await screen.findByRole('list', { name: /^plans$/i });
+    // "1 day" appears both in the chip and in the "/ 1 day" suffix next to
+    // the price. Either is fine; we just want the singularization to fire.
+    expect(within(list).getAllByText(/1 day/i).length).toBeGreaterThan(0);
   });
 
   it('shows the error state with a retry button when listPlans fails', async () => {

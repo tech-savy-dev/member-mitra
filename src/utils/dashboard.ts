@@ -101,17 +101,10 @@ export type PaymentMethodSlice = {
   value: number;
 };
 
-// TODO(step-7): replace with real aggregation off the `payments` table once
-// Razorpay + cash payment recording lands. Returning a stable placeholder
-// here keeps the dashboard layout finished even before any payment data
-// exists -- the alternative is an empty card on every fresh gym for weeks.
-export function paymentMethodBreakdown(): PaymentMethodSlice[] {
-  return [
-    { method: 'UPI', value: 62 },
-    { method: 'Cash', value: 23 },
-    { method: 'Card', value: 15 },
-  ];
-}
+// Step 9.4 replaced the placeholder `paymentMethodBreakdown()` with a real
+// query at `src/lib/paymentsAggregates.ts` (`getDashboardAggregates` →
+// `methodBreakdown`). The PaymentMethodSlice type stays here as the shared
+// contract between the lib + the recharts pie chart in DashboardAnalytics.
 
 // ---- helpers --------------------------------------------------------------
 

@@ -5,6 +5,8 @@
 import { supabase } from './supabase';
 import type { Member, MemberUpdate, MemberStatus } from '../types/models';
 import { addDays } from '../utils/date';
+import { chunk } from './reminders/chunk';
+import type { NormalizedRow, RawImportRow, RejectedRow } from './import';
 
 export type MembersErrorCode =
   | 'missing_field'
@@ -331,6 +333,119 @@ export async function unassignPlan(memberId: string): Promise<MembersResult<Memb
   } catch (caught) {
     return { ok: false, error: mapCaught(caught) };
   }
+}
+
+// ─── bulkInsertMembers ─────────────────────────────────────────────────────
+
+// Insert-stage view returned to the BulkImportDialog. Same shape as
+// BulkImportSubmitResult (structurally compatible) but kept here so the lib
+// doesn't reach up into a component file. The dialog merges this with its
+// own validation rejects + parse errors before showing the operator.
+export type BulkInsertMembersResult = {
+  inserted: NormalizedRow[];
+  rejected: RejectedRow[];
+  batchesProcessed: number;
+};
+
+const DEFAULT_BULK_INSERT_BATCH_SIZE = 50;
+
+// Bulk-insert pre-validated rows from the import dialog. Stamps gym_id per
+// row inside the loop (the dialog hands gym-less NormalizedRow[] -- glue
+// owns tenant scoping, not the validator). Per-row inserts inside each batch
+// so a single 23505 / 42501 / network blip rejects only the offending row;
+// the rest of the batch still lands. The 50-row batchSize matches
+// reminders' DEFAULT_BATCH_SIZE for the same Supabase / wall-clock reasons.
+//
+// Errors are reported as RejectedRow entries with rowIndex = position in the
+// input rows[] (0-based). The dialog merges with its own validation rejects
+// and sorts; insert-stage indices won't align with source-file rowIndex but
+// the operator still sees which inputs failed via `raw`.
+export async function bulkInsertMembers(
+  gymId: string,
+  rows: readonly NormalizedRow[],
+  batchSize: number = DEFAULT_BULK_INSERT_BATCH_SIZE,
+): Promise<BulkInsertMembersResult> {
+  if (!gymId) throw new Error('gymId is required.');
+
+  if (rows.length === 0) {
+    return { inserted: [], rejected: [], batchesProcessed: 0 };
+  }
+
+  const inserted: NormalizedRow[] = [];
+  const rejected: RejectedRow[] = [];
+  let batchesProcessed = 0;
+  let cursor = 0;
+
+  const batches = chunk(rows as NormalizedRow[], batchSize);
+  for (const batch of batches) {
+    for (const row of batch) {
+      const outcome = await insertOneImportedMember(gymId, row);
+      if (outcome.ok) {
+        inserted.push(row);
+      } else {
+        rejected.push({
+          rowIndex: cursor,
+          raw: rowAsRaw(row),
+          errors: [outcome.error],
+        });
+      }
+      cursor += 1;
+    }
+    batchesProcessed += 1;
+  }
+
+  return { inserted, rejected, batchesProcessed };
+}
+
+async function insertOneImportedMember(
+  gymId: string,
+  row: NormalizedRow,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const { error } = await supabase.from('members').insert({
+      gym_id: gymId,
+      name: row.name,
+      phone: row.phone,
+      email: row.email,
+      plan_id: row.plan_id,
+      current_expiry_date: row.current_expiry_date,
+      status: 'active',
+    });
+    if (error) {
+      return { ok: false, error: mapBulkInsertError(error.code, error.message) };
+    }
+    return { ok: true };
+  } catch (caught) {
+    const m = (caught instanceof Error ? caught.message : '').toLowerCase();
+    if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('network')) {
+      return { ok: false, error: 'network: could not reach the server' };
+    }
+    return { ok: false, error: 'insert: unknown error' };
+  }
+}
+
+function mapBulkInsertError(
+  code: string | undefined,
+  message: string | undefined,
+): string {
+  const m = (message ?? '').toLowerCase();
+  if (code === '23505' || m.includes('duplicate key')) {
+    return 'phone: already exists';
+  }
+  if (code === '42501' || m.includes('row-level security')) {
+    return 'insert: row-level security blocked';
+  }
+  return `insert: ${message ?? 'unknown error'}`;
+}
+
+function rowAsRaw(row: NormalizedRow): RawImportRow {
+  return {
+    name: row.name,
+    phone: row.phone,
+    email: row.email ?? '',
+    plan_id: row.plan_id ?? '',
+    current_expiry_date: row.current_expiry_date ?? '',
+  };
 }
 
 export async function deleteMember(id: string): Promise<MembersResult<null>> {

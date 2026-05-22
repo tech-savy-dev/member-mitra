@@ -9,10 +9,17 @@ import type { Member } from '../../src/types/models';
 const mocks = vi.hoisted(() => ({
   useAuth: vi.fn<() => AuthState>(),
   listMembers: vi.fn(),
+  getDashboardAggregates: vi.fn(),
 }));
 
 vi.mock('../../src/hooks/useAuth', () => ({ useAuth: mocks.useAuth }));
 vi.mock('../../src/lib/members', () => ({ listMembers: mocks.listMembers }));
+// 9.4: dashboard now fetches payment aggregates too. Mock alongside listMembers
+// so we control loading/error/ready states for both fetches.
+vi.mock('../../src/lib/paymentsAggregates', () => ({
+  getDashboardAggregates: mocks.getDashboardAggregates,
+  monthStartYMD: (ymd: string) => `${ymd.slice(0, 7)}-01`,
+}));
 
 // JSDOM has no ResizeObserver, and recharts SVG bloats snapshots. Stub the
 // pieces DashboardPage imports with passthrough divs so chart cards render
@@ -105,8 +112,13 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-05-15T12:00:00Z'));
   mocks.useAuth.mockReset();
   mocks.listMembers.mockReset();
+  mocks.getDashboardAggregates.mockReset();
   // Default: empty list -> count 0. Specific tests can override.
   mocks.listMembers.mockResolvedValue({ ok: true, data: [] });
+  mocks.getDashboardAggregates.mockResolvedValue({
+    ok: true,
+    data: { monthlyRevenuePaise: 0, pendingPaise: 0, methodBreakdown: [] },
+  });
 });
 
 afterEach(() => {
@@ -276,9 +288,10 @@ describe('DashboardPage — Analytics charts', () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listMembers.mockReturnValue(new Promise(() => {}));
     renderDashboard();
-    // Member growth waits on the fetch; payment methods is placeholder data
-    // and renders straight away, so only the line chart shows "Loading…".
-    expect(screen.getByText(/loading chart…/i)).toBeInTheDocument();
+    // 9.4: both the line chart AND the pie chart now show "Loading chart…"
+    // in the loading state (previously the pie rendered mock data straight
+    // away). Assert >=1 match instead of exactly one.
+    expect(screen.getAllByText(/loading chart…/i).length).toBeGreaterThan(0);
   });
 
   it('shows a chart error copy when listMembers fails', async () => {
@@ -289,7 +302,8 @@ describe('DashboardPage — Analytics charts', () => {
     });
     renderDashboard();
     await waitFor(() => {
-      expect(screen.getByText(/could not load chart data/i)).toBeInTheDocument();
+      // Same as above: both chart cards now share the error placeholder.
+      expect(screen.getAllByText(/could not load chart data/i).length).toBeGreaterThan(0);
     });
   });
 });

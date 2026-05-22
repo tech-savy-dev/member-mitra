@@ -22,20 +22,25 @@ import {
 import { useTheme } from '../ThemeProvider';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui';
 import {
-  paymentMethodBreakdown,
   type MonthBucket,
   type PaymentMethodSlice,
 } from '../../utils/dashboard';
-import { useMemo } from 'react';
 
 // Brand-aligned palette for the payment method pie. Indigo (primary) +
 // amber (accent) + emerald (success) -- all already in DESIGN.md §2.
-const PIE_COLORS = ['#4f46e5', '#f59e0b', '#10b981'];
+const PIE_COLORS = ['#4f46e5', '#f59e0b', '#10b981', '#a3a3a3'];
 
 type Props =
   | { state: 'loading' }
   | { state: 'error' }
-  | { state: 'ready'; growth: MonthBucket[] };
+  | {
+      state: 'ready';
+      growth: MonthBucket[];
+      // 9.4: pie data flows in as a prop (real aggregates off the `payments`
+      // table). Empty array means "no paid rows in the lookback window" --
+      // the pie card renders a "no data yet" placeholder instead of a chart.
+      methodBreakdown: PaymentMethodSlice[];
+    };
 
 export default function DashboardAnalytics(props: Props) {
   const theme = useTheme();
@@ -43,8 +48,9 @@ export default function DashboardAnalytics(props: Props) {
   const axisColor = isDark ? '#a3a3a3' : '#525252';
   const gridColor = isDark ? '#262626' : '#e7e5e4';
 
-  // Pie data is placeholder until Step 7 -- safe to compute outside any fetch.
-  const pieData = useMemo<PaymentMethodSlice[]>(() => paymentMethodBreakdown(), []);
+  // Pie data is real now (step 9.4). Pulled from `methodBreakdown` prop.
+  const pieData: PaymentMethodSlice[] =
+    props.state === 'ready' ? props.methodBreakdown : [];
 
   return (
     <section
@@ -136,7 +142,7 @@ export default function DashboardAnalytics(props: Props) {
             </div>
             <div className="min-w-0 flex-1">
               <CardTitle>Payment methods</CardTitle>
-              <CardDescription>Share of payments by channel (sample).</CardDescription>
+              <CardDescription>Share of paid payments over the last 30 days.</CardDescription>
             </div>
           </div>
         </CardHeader>
@@ -146,44 +152,62 @@ export default function DashboardAnalytics(props: Props) {
             role="img"
             aria-label="Payment methods chart"
           >
-            <ResponsiveContainer width="100%" height={256}>
-              <PieChart>
-                <Pie
-                  data={pieData}
-                  dataKey="value"
-                  nameKey="method"
-                  innerRadius={48}
-                  outerRadius={80}
-                  paddingAngle={2}
-                  stroke={isDark ? '#171717' : '#ffffff'}
-                  strokeWidth={2}
-                  isAnimationActive={false}
-                >
-                  {pieData.map((slice, i) => (
-                    <Cell key={slice.method} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: isDark ? '#171717' : '#ffffff',
-                    border: `1px solid ${gridColor}`,
-                    borderRadius: 8,
-                    fontSize: 13,
-                  }}
-                  labelStyle={{ color: isDark ? '#fafafa' : '#0a0a0a', fontWeight: 600 }}
-                  formatter={(value, name) => [`${String(value)}%`, String(name)]}
-                />
-                <Legend
-                  verticalAlign="bottom"
-                  iconType="circle"
-                  wrapperStyle={{ fontSize: 12, color: axisColor }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
+            {props.state === 'ready' && pieData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={256}>
+                <PieChart>
+                  <Pie
+                    data={pieData}
+                    dataKey="value"
+                    nameKey="method"
+                    innerRadius={48}
+                    outerRadius={80}
+                    paddingAngle={2}
+                    stroke={isDark ? '#171717' : '#ffffff'}
+                    strokeWidth={2}
+                    isAnimationActive={false}
+                  >
+                    {pieData.map((slice, i) => (
+                      <Cell key={slice.method} fill={PIE_COLORS[i % PIE_COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: isDark ? '#171717' : '#ffffff',
+                      border: `1px solid ${gridColor}`,
+                      borderRadius: 8,
+                      fontSize: 13,
+                    }}
+                    labelStyle={{ color: isDark ? '#fafafa' : '#0a0a0a', fontWeight: 600 }}
+                    formatter={(value, name) => [`${String(value)}%`, String(name)]}
+                  />
+                  <Legend
+                    verticalAlign="bottom"
+                    iconType="circle"
+                    wrapperStyle={{ fontSize: 12, color: axisColor }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <PieEmptyOrLoading state={props.state} />
+            )}
           </div>
         </CardContent>
       </Card>
     </section>
+  );
+}
+
+function PieEmptyOrLoading({ state }: { state: 'loading' | 'error' | 'ready' }) {
+  const message =
+    state === 'loading'
+      ? 'Loading chart…'
+      : state === 'error'
+        ? 'Could not load chart data.'
+        : 'No payments in the last 30 days.';
+  return (
+    <div className="flex h-full w-full items-center justify-center text-sm text-neutral-500 dark:text-neutral-400">
+      {message}
+    </div>
   );
 }
 

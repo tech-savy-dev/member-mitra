@@ -46,6 +46,13 @@ export {
   type SortDirection,
 } from './Table';
 export { Skeleton } from './Skeleton';
+export {
+  FilterBar,
+  FilterChipGroup,
+  SortMenu,
+  SearchInput,
+  type FilterOption,
+} from './FilterBar';
 export { ThemeToggle } from './ThemeToggle';
 export {
   Sheet,
