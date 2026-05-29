@@ -9,10 +9,30 @@ import type { Plan } from '../../src/types/models';
 const mocks = vi.hoisted(() => ({
   useAuth: vi.fn<() => AuthState>(),
   listPlans: vi.fn(),
+  createStarterPlans: vi.fn(),
+  toast: vi.fn(),
 }));
 
 vi.mock('../../src/hooks/useAuth', () => ({ useAuth: mocks.useAuth }));
-vi.mock('../../src/lib/plans', () => ({ listPlans: mocks.listPlans }));
+vi.mock('../../src/lib/plans', async () => {
+  const actual = await vi.importActual<typeof import('../../src/lib/plans')>(
+    '../../src/lib/plans',
+  );
+  return {
+    ...actual,
+    listPlans: mocks.listPlans,
+    createStarterPlans: mocks.createStarterPlans,
+  };
+});
+vi.mock('../../src/components/ui', async () => {
+  const actual = await vi.importActual<typeof import('../../src/components/ui')>(
+    '../../src/components/ui',
+  );
+  return {
+    ...actual,
+    useToast: () => ({ toast: mocks.toast }),
+  };
+});
 // The dialogs are exercised in their own test files. Stub them here so this
 // file stays focused on list-state behavior + parent wiring.
 vi.mock('../../src/components/plans/PlanFormDialog', () => ({
@@ -63,6 +83,7 @@ function authenticated(): AuthState {
       id: 'g1',
       name: 'Iron Temple',
       owner_email: 'a@b',
+      owner_phone: '+919820014523',
       plan_type: 'free',
       country: 'IN',
       currency: 'INR',
@@ -102,6 +123,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-05-15T12:00:00Z'));
   mocks.useAuth.mockReset();
   mocks.listPlans.mockReset();
+  mocks.createStarterPlans.mockReset();
+  mocks.toast.mockReset();
 });
 
 afterEach(() => {
@@ -121,14 +144,19 @@ describe('PlansPage', () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
     renderPage();
-    await screen.findByText(/no plans yet/i);
+    await screen.findByRole('heading', {
+      name: /start with our recommended plans/i,
+    });
     expect(
       screen.getByRole('heading', { name: /^plans$/i, level: 1 }),
     ).toBeInTheDocument();
-    const addButtons = screen.getAllByRole('button', { name: /add plan/i });
-    expect(addButtons.length).toBeGreaterThanOrEqual(1);
-    addButtons.forEach((btn) => expect(btn).toBeEnabled());
-    fireEvent.click(addButtons[0]);
+    // The page header still owns its own "Add plan" CTA. The empty-state
+    // CTA buttons are "Add starter plans" and "Add your own plan" -- neither
+    // contains the substring "add plan", so this query targets the header
+    // only.
+    const addButton = screen.getByRole('button', { name: /^add plan$/i });
+    expect(addButton).toBeEnabled();
+    fireEvent.click(addButton);
     expect(screen.getByTestId('create-dialog-stub')).toBeInTheDocument();
   });
 
@@ -177,16 +205,31 @@ describe('PlansPage', () => {
     expect(screen.getByText(/loading plans/i)).toBeInTheDocument();
   });
 
-  it('shows the empty state when listPlans returns []', async () => {
+  it('shows the starter-plans empty state when listPlans returns []', async () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
     renderPage();
     await waitFor(() => {
-      expect(screen.getByText(/no plans yet/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: /start with our recommended plans/i }),
+      ).toBeInTheDocument();
     });
     expect(
-      screen.getByText(/add your first plan/i),
+      screen.getByText(/add monthly, quarterly, and yearly tiers/i),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /add starter plans/i }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: /add your own plan/i }),
+    ).toBeEnabled();
+    // Preview rows show all three curated plans in INR.
+    expect(screen.getByText('Monthly')).toBeInTheDocument();
+    expect(screen.getByText('Quarterly')).toBeInTheDocument();
+    expect(screen.getByText('Yearly')).toBeInTheDocument();
+    expect(screen.getByText('₹1,500')).toBeInTheDocument();
+    expect(screen.getByText('₹4,000')).toBeInTheDocument();
+    expect(screen.getByText('₹14,000')).toBeInTheDocument();
   });
 
   it('renders rows with name, duration, INR-formatted price, and creation date', async () => {
@@ -256,8 +299,214 @@ describe('PlansPage', () => {
     const retry = await screen.findByRole('button', { name: /try again/i });
     fireEvent.click(retry);
     await waitFor(() => {
-      expect(screen.getByText(/no plans yet/i)).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: /start with our recommended plans/i }),
+      ).toBeInTheDocument();
     });
     expect(mocks.listPlans).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('PlansPage — starter-plans CTA', () => {
+  it('does not render the starter-plans CTA while listPlans is loading', () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listPlans.mockReturnValue(new Promise(() => {}));
+    renderPage();
+    // Loading skeleton is up; the empty-state CTA must not flash before
+    // the list query settles.
+    expect(screen.getByText(/loading plans/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: /start with our recommended plans/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render the starter-plans CTA when the list has at least one plan', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listPlans.mockResolvedValue({
+      ok: true,
+      data: [makePlan({ id: 'p-existing', name: 'Existing' })],
+    });
+    renderPage();
+    await screen.findByRole('list', { name: /^plans$/i });
+    expect(
+      screen.queryByRole('heading', { name: /start with our recommended plans/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /add starter plans/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('Add starter plans seeds STARTER_PLANS, refetches, toasts success, and hides the CTA', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authenticated());
+    const seeded: Plan[] = [
+      makePlan({ id: 's-1', name: 'Monthly', duration_days: 30, price: 1500 }),
+      makePlan({ id: 's-2', name: 'Quarterly', duration_days: 90, price: 4000 }),
+      makePlan({ id: 's-3', name: 'Yearly', duration_days: 365, price: 14000 }),
+    ];
+    mocks.listPlans
+      .mockResolvedValueOnce({ ok: true, data: [] }) // initial load -> empty
+      .mockResolvedValueOnce({ ok: true, data: seeded }); // refetch after seed
+    mocks.createStarterPlans.mockResolvedValue({ ok: true, data: seeded });
+
+    renderPage();
+    const seedBtn = await screen.findByRole('button', {
+      name: /add starter plans/i,
+    });
+    await user.click(seedBtn);
+
+    await waitFor(() => {
+      expect(mocks.createStarterPlans).toHaveBeenCalledWith('g1');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /add starter plans/i })).not.toBeInTheDocument();
+    });
+    expect(mocks.listPlans).toHaveBeenCalledTimes(2);
+    expect(mocks.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variant: 'success',
+        title: 'Added 3 starter plans',
+      }),
+    );
+    // List is now rendered with the seeded rows.
+    const list = await screen.findByRole('list', { name: /^plans$/i });
+    expect(within(list).getByText('Monthly')).toBeInTheDocument();
+  });
+
+  it('failure leaves the CTA on screen, re-enables the seed button, and toasts the error', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
+    mocks.createStarterPlans.mockResolvedValue({
+      ok: false,
+      error: { code: 'network', message: 'Could not reach the server.' },
+    });
+
+    renderPage();
+    const seedBtn = await screen.findByRole('button', {
+      name: /add starter plans/i,
+    });
+    await user.click(seedBtn);
+
+    await waitFor(() => {
+      expect(mocks.toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'danger',
+          title: "Couldn't add starter plans",
+          description: 'Could not reach the server.',
+        }),
+      );
+    });
+    // CTA stays visible; the seed button is re-enabled for retry.
+    expect(
+      screen.getByRole('heading', { name: /start with our recommended plans/i }),
+    ).toBeInTheDocument();
+    const retryBtn = screen.getByRole('button', { name: /add starter plans/i });
+    expect(retryBtn).toBeEnabled();
+    // No refetch on failure; listPlans was only called once during initial load.
+    expect(mocks.listPlans).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces name_already_used as a danger toast (realistic re-runnable failure mode)', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
+    mocks.createStarterPlans.mockResolvedValue({
+      ok: false,
+      error: {
+        code: 'name_already_used',
+        message: 'A plan with this name already exists for your gym.',
+      },
+    });
+
+    renderPage();
+    const seedBtn = await screen.findByRole('button', {
+      name: /add starter plans/i,
+    });
+    await user.click(seedBtn);
+
+    await waitFor(() => {
+      expect(mocks.toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'danger',
+          title: "Couldn't add starter plans",
+          description: 'A plan with this name already exists for your gym.',
+        }),
+      );
+    });
+    // The card stays visible so the owner can delete the conflicting plan
+    // (or add the remaining tiers manually) and retry.
+    expect(
+      screen.getByRole('heading', { name: /start with our recommended plans/i }),
+    ).toBeInTheDocument();
+  });
+
+  it('Add your own plan opens the create dialog without seeding', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authenticated());
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
+    renderPage();
+
+    const customBtn = await screen.findByRole('button', {
+      name: /add your own plan/i,
+    });
+    await user.click(customBtn);
+
+    expect(screen.getByTestId('create-dialog-stub')).toBeInTheDocument();
+    expect(mocks.createStarterPlans).not.toHaveBeenCalled();
+  });
+});
+
+describe('PlansPage — RBAC §14.4', () => {
+  function authedAs(role: string): AuthState {
+    const base = authenticated() as Extract<AuthState, { status: 'authenticated' }>;
+    return { ...base, profile: { ...base.profile, role } };
+  }
+
+  it('staff cannot Add plan (header CTA hidden)', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listPlans.mockResolvedValue({
+      ok: true,
+      data: [makePlan({ id: 'p-1', name: 'Monthly' })],
+    });
+    renderPage();
+    await screen.findByRole('list', { name: /^plans$/i });
+    expect(screen.queryByRole('button', { name: /^add plan$/i })).not.toBeInTheDocument();
+  });
+
+  it('staff sees plans list but NO row action kebab (read-only catalog)', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listPlans.mockResolvedValue({
+      ok: true,
+      data: [makePlan({ id: 'p-1', name: 'Monthly' })],
+    });
+    renderPage();
+    const list = await screen.findByRole('list', { name: /^plans$/i });
+    expect(within(list).getByText('Monthly')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /actions for monthly/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('staff empty-state shows a read-only hint instead of the starter CTA', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
+    renderPage();
+    expect(await screen.findByText(/no plans yet\. ask your gym owner/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: /start with our recommended plans/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /add starter plans/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('manager keeps the full edit surface (Add plan, kebab, starter CTA)', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('manager'));
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [] });
+    renderPage();
+    await screen.findByRole('heading', { name: /start with our recommended plans/i });
+    expect(screen.getByRole('button', { name: /^add plan$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add starter plans/i })).toBeInTheDocument();
   });
 });

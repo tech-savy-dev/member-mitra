@@ -3,6 +3,7 @@
 // caller's gym; the lib stays "dumb CRUD" -- caller supplies gym_id on insert.
 
 import { supabase } from './supabase';
+import { safe, type CanonicalError } from './safeFetch';
 import type { Member, MemberUpdate, MemberStatus } from '../types/models';
 import { addDays } from '../utils/date';
 import { chunk } from './reminders/chunk';
@@ -89,43 +90,33 @@ function validateStatus(raw: MemberStatus | undefined): MembersError | null {
   return null;
 }
 
-function mapPostgresError(
-  code: string | undefined,
-  message: string | undefined,
-): MembersError {
-  const m = (message ?? '').toLowerCase();
-  if (code === '23505' || m.includes('duplicate key')) {
-    return err('phone_already_used', 'A member with this phone already exists.');
+// Translate the shared safeFetch canonical code into a MembersError. Unique
+// violations on `members` come from the (gym_id, phone) constraint -- mapped
+// to phone_already_used. The members table has no CHECK columns the UI can
+// reach besides phone (already validated client-side via normalizePhone), so
+// check_violation falls through to unknown.
+function toMembersError(c: CanonicalError): MembersError {
+  switch (c.code) {
+    case 'unique_violation':
+      return err('phone_already_used', 'A member with this phone already exists.');
+    case 'forbidden':
+      return err('forbidden', "You can't modify this member.");
+    case 'not_found':
+      return err('not_found', 'Member not found.');
+    case 'network':
+      return err('network', c.message);
+    case 'check_violation':
+    case 'unknown':
+      return err('unknown', 'Something went wrong. Please try again.');
   }
-  if (code === '42501' || m.includes('row-level security') || m.includes('violates row-level security')) {
-    return err('forbidden', "You can't modify this member.");
-  }
-  if (code === 'PGRST116' || m.includes('results contain 0 rows')) {
-    return err('not_found', 'Member not found.');
-  }
-  if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('network')) {
-    return err('network', 'Could not reach the server. Check your internet connection.');
-  }
-  return err('unknown', 'Something went wrong. Please try again.');
-}
-
-function mapCaught(caught: unknown): MembersError {
-  const message = caught instanceof Error ? caught.message : undefined;
-  return mapPostgresError(undefined, message);
 }
 
 export async function listMembers(): Promise<MembersResult<Member[]>> {
-  try {
-    const { data, error } = await supabase
-      .from('members')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    return { ok: true, data: data ?? [] };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+  const r = await safe<Member[]>(() =>
+    supabase.from('members').select('*').order('created_at', { ascending: false }),
+  );
+  if (!r.ok) return { ok: false, error: toMembersError(r.error) };
+  return { ok: true, data: r.data ?? [] };
 }
 
 export async function createMember(
@@ -158,8 +149,8 @@ export async function createMember(
 
   const email = input.email ? input.email.trim() : null;
 
-  try {
-    const { data, error } = await supabase
+  const r = await safe<Member>(() =>
+    supabase
       .from('members')
       .insert({
         gym_id: input.gymId,
@@ -172,14 +163,11 @@ export async function createMember(
         status: input.status ?? 'active',
       })
       .select()
-      .single();
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('unknown', 'Insert returned no row.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+      .single(),
+  );
+  if (!r.ok) return { ok: false, error: toMembersError(r.error) };
+  if (!r.data) return { ok: false, error: err('unknown', 'Insert returned no row.') };
+  return { ok: true, data: r.data };
 }
 
 export async function updateMember(
@@ -222,20 +210,12 @@ export async function updateMember(
     return { ok: false, error: err('missing_field', 'Nothing to update.') };
   }
 
-  try {
-    const { data, error } = await supabase
-      .from('members')
-      .update(row)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('not_found', 'Member not found.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+  const r = await safe<Member>(() =>
+    supabase.from('members').update(row).eq('id', id).select().single(),
+  );
+  if (!r.ok) return { ok: false, error: toMembersError(r.error) };
+  if (!r.data) return { ok: false, error: err('not_found', 'Member not found.') };
+  return { ok: true, data: r.data };
 }
 
 // Assign a plan to a member and (re)compute current_expiry_date in a single
@@ -261,56 +241,58 @@ export async function assignPlan(
   if (!memberId) return { ok: false, error: err('missing_field', 'Member id is required.') };
   if (!planId) return { ok: false, error: err('missing_field', 'Plan id is required.') };
 
-  try {
-    const [memberResp, planResp] = await Promise.all([
+  const [memberResp, planResp] = await Promise.all([
+    safe<{ joined_on: string }>(() =>
       supabase.from('members').select('joined_on').eq('id', memberId).single(),
+    ),
+    safe<{ duration_days: number }>(() =>
       supabase.from('plans').select('duration_days').eq('id', planId).single(),
-    ]);
+    ),
+  ]);
 
-    if (memberResp.error) {
-      const code = memberResp.error.code;
-      const msg = (memberResp.error.message ?? '').toLowerCase();
-      if (code === 'PGRST116' || msg.includes('results contain 0 rows')) {
-        return { ok: false, error: err('not_found', 'Member not found.') };
-      }
-      return { ok: false, error: mapPostgresError(code, memberResp.error.message) };
-    }
-    if (!memberResp.data) {
+  if (!memberResp.ok) {
+    // Member lookup failure: 'not_found' stays as "Member not found"; any
+    // other canonical code routes through toMembersError.
+    if (memberResp.error.code === 'not_found') {
       return { ok: false, error: err('not_found', 'Member not found.') };
     }
+    return { ok: false, error: toMembersError(memberResp.error) };
+  }
+  if (!memberResp.data) {
+    return { ok: false, error: err('not_found', 'Member not found.') };
+  }
 
-    if (planResp.error) {
-      const code = planResp.error.code;
-      const msg = (planResp.error.message ?? '').toLowerCase();
-      if (code === 'PGRST116' || msg.includes('results contain 0 rows')) {
-        return { ok: false, error: err('plan_not_found', 'Plan not found or not in your gym.') };
-      }
-      return { ok: false, error: mapPostgresError(code, planResp.error.message) };
-    }
-    if (!planResp.data) {
+  if (!planResp.ok) {
+    // Plan lookup failure: 'not_found' becomes plan_not_found so the caller
+    // can distinguish "member missing" from "plan missing / not in your gym".
+    // RLS hides cross-gym plan rows -- both surfaces here.
+    if (planResp.error.code === 'not_found') {
       return { ok: false, error: err('plan_not_found', 'Plan not found or not in your gym.') };
     }
+    return { ok: false, error: toMembersError(planResp.error) };
+  }
+  if (!planResp.data) {
+    return { ok: false, error: err('plan_not_found', 'Plan not found or not in your gym.') };
+  }
 
-    const joinedOn = (memberResp.data as { joined_on: string }).joined_on;
-    const durationDays = (planResp.data as { duration_days: number }).duration_days;
-    const newExpiry = addDays(joinedOn, durationDays);
-    if (!newExpiry) {
-      return { ok: false, error: err('unknown', "Couldn't compute the new expiry date.") };
-    }
+  const joinedOn = memberResp.data.joined_on;
+  const durationDays = planResp.data.duration_days;
+  const newExpiry = addDays(joinedOn, durationDays);
+  if (!newExpiry) {
+    return { ok: false, error: err('unknown', "Couldn't compute the new expiry date.") };
+  }
 
-    const { data, error } = await supabase
+  const r = await safe<Member>(() =>
+    supabase
       .from('members')
       .update({ plan_id: planId, current_expiry_date: newExpiry })
       .eq('id', memberId)
       .select()
-      .single();
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('not_found', 'Member not found.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+      .single(),
+  );
+  if (!r.ok) return { ok: false, error: toMembersError(r.error) };
+  if (!r.data) return { ok: false, error: err('not_found', 'Member not found.') };
+  return { ok: true, data: r.data };
 }
 
 // Clear a member's plan reference. Keeps current_expiry_date intact so the
@@ -319,20 +301,17 @@ export async function assignPlan(
 export async function unassignPlan(memberId: string): Promise<MembersResult<Member>> {
   if (!memberId) return { ok: false, error: err('missing_field', 'Member id is required.') };
 
-  try {
-    const { data, error } = await supabase
+  const r = await safe<Member>(() =>
+    supabase
       .from('members')
       .update({ plan_id: null })
       .eq('id', memberId)
       .select()
-      .single();
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('not_found', 'Member not found.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+      .single(),
+  );
+  if (!r.ok) return { ok: false, error: toMembersError(r.error) };
+  if (!r.data) return { ok: false, error: err('not_found', 'Member not found.') };
+  return { ok: true, data: r.data };
 }
 
 // ─── bulkInsertMembers ─────────────────────────────────────────────────────
@@ -451,16 +430,10 @@ function rowAsRaw(row: NormalizedRow): RawImportRow {
 export async function deleteMember(id: string): Promise<MembersResult<null>> {
   if (!id) return { ok: false, error: err('missing_field', 'Member id is required.') };
 
-  try {
-    const { error, count } = await supabase
-      .from('members')
-      .delete({ count: 'exact' })
-      .eq('id', id);
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (count === 0) return { ok: false, error: err('not_found', 'Member not found.') };
-    return { ok: true, data: null };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+  const r = await safe(() =>
+    supabase.from('members').delete({ count: 'exact' }).eq('id', id),
+  );
+  if (!r.ok) return { ok: false, error: toMembersError(r.error) };
+  if (r.count === 0) return { ok: false, error: err('not_found', 'Member not found.') };
+  return { ok: true, data: null };
 }

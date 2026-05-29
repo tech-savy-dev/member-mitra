@@ -100,7 +100,7 @@ export default function InstallPrompt({ className }: { className?: string }) {
           Add to your home screen for one-tap access.
         </p>
       </div>
-      <Button size="sm" variant="primary" onClick={handleInstall}>
+      <Button variant="primary" onClick={handleInstall}>
         Install
       </Button>
       <Button
@@ -108,7 +108,6 @@ export default function InstallPrompt({ className }: { className?: string }) {
         variant="ghost"
         onClick={handleDismiss}
         aria-label="Dismiss install prompt"
-        className="h-8 w-8"
       >
         <X className="h-4 w-4" />
       </Button>

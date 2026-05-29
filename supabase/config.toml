@@ -386,6 +386,20 @@ port = 54327
 # Configure one of the supported backends: `postgres`, `bigquery`.
 backend = "postgres"
 
+# Per-function platform settings.
+#
+# verify_jwt = false means Supabase's platform gateway lets every request
+# through (including CORS preflight OPTIONS) without checking the
+# Authorization header. The function code itself then does the auth via
+# supabase.auth.getUser(jwt). Required for browser-invoked functions
+# because preflight OPTIONS requests never carry a JWT, and without this
+# flag the gateway returns 405 before our handler runs.
+[functions.invite-user]
+verify_jwt = false
+
+[functions.remove-teammate]
+verify_jwt = false
+
 # Experimental features may be deprecated any time
 [experimental]
 # Configures Postgres storage engine to use OrioleDB (S3)

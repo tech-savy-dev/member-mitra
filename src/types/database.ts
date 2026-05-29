@@ -41,6 +41,7 @@ export type Database = {
           currency: string
           id: string
           name: string
+          onboarded_at: string | null
           owner_email: string
           owner_phone: string
           plan_type: string
@@ -51,6 +52,7 @@ export type Database = {
           currency?: string
           id?: string
           name: string
+          onboarded_at?: string | null
           owner_email: string
           owner_phone?: string
           plan_type?: string
@@ -61,6 +63,7 @@ export type Database = {
           currency?: string
           id?: string
           name?: string
+          onboarded_at?: string | null
           owner_email?: string
           owner_phone?: string
           plan_type?: string

@@ -14,10 +14,11 @@ import {
   SheetTrigger,
 } from '../ui';
 import { cn } from '../../lib/cn';
-import { NAV_ITEMS } from './nav-config';
+import { useVisibleNavItems } from './nav-config';
 
 export default function MobileNav() {
   const [open, setOpen] = useState(false);
+  const items = useVisibleNavItems();
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
@@ -36,7 +37,7 @@ export default function MobileNav() {
         </SheetHeader>
         <nav className="flex-1 overflow-y-auto px-3 pb-6">
           <ul className="flex flex-col gap-0.5">
-            {NAV_ITEMS.map((item) => (
+            {items.map((item) => (
               <li key={item.to}>
                 <NavLink
                   to={item.to}

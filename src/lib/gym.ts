@@ -10,15 +10,23 @@
 // one CHECK regex, one normalizer.
 
 import { supabase } from './supabase';
+import { safe, type CanonicalError } from './safeFetch';
 import type { Gym } from '../types/models';
 
 export type GymErrorCode =
   | 'missing_field'
   | 'invalid_phone'
+  | 'invalid_name'
   | 'forbidden'
   | 'not_found'
   | 'network'
   | 'unknown';
+
+// UI bound for gyms.name. The DB column is `text` (unlimited) with a
+// non-empty CHECK only — we cap at the boundary so the wizard / settings
+// don't accept absurd input. 80 chars comfortably fits any real gym
+// name we've seen in the wild.
+export const GYM_NAME_MAX_LENGTH = 80;
 
 export type GymError = { code: GymErrorCode; message: string };
 
@@ -28,6 +36,29 @@ export type GymResult<T> =
 
 function err(code: GymErrorCode, message: string): GymError {
   return { code, message };
+}
+
+// Translate the shared safeFetch canonical code into a gym-flavored
+// GymError. The check-violation case maps to invalid_phone because the
+// only CHECK a typical updateOwnerPhone call can trip is the column regex
+// on gyms.owner_phone (migration 0012).
+function toGymError(c: CanonicalError): GymError {
+  switch (c.code) {
+    case 'check_violation':
+      return err(
+        'invalid_phone',
+        'Phone must be a valid international number (e.g. +91 98765 43210).',
+      );
+    case 'forbidden':
+      return err('forbidden', "You can't modify this gym.");
+    case 'not_found':
+      return err('not_found', 'Gym not found.');
+    case 'network':
+      return err('network', c.message);
+    case 'unique_violation':
+    case 'unknown':
+      return err('unknown', 'Something went wrong. Please try again.');
+  }
 }
 
 // Mirror of the column CHECK regex in supabase/migrations/0012_gyms_owner_phone.sql.
@@ -82,34 +113,6 @@ export function normalizeE164(raw: string): string | null {
   return null;
 }
 
-function mapPostgresError(
-  code: string | undefined,
-  message: string | undefined,
-): GymError {
-  const m = (message ?? '').toLowerCase();
-  // 23514 = check_violation. The owner_phone CHECK is the only one a
-  // typical UI call can trip (the regex was already enforced client-side
-  // by normalizeE164, but a multi-byte unicode digit could slip past).
-  if (code === '23514' || m.includes('check constraint')) {
-    return err('invalid_phone', 'Phone must be a valid international number (e.g. +91 98765 43210).');
-  }
-  if (code === '42501' || m.includes('row-level security')) {
-    return err('forbidden', "You can't modify this gym.");
-  }
-  if (code === 'PGRST116' || m.includes('results contain 0 rows')) {
-    return err('not_found', 'Gym not found.');
-  }
-  if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('network')) {
-    return err('network', 'Could not reach the server. Check your internet connection.');
-  }
-  return err('unknown', 'Something went wrong. Please try again.');
-}
-
-function mapCaught(caught: unknown): GymError {
-  const message = caught instanceof Error ? caught.message : undefined;
-  return mapPostgresError(undefined, message);
-}
-
 // Updates the owner's WhatsApp number for the Daily Summary cron (Step 10).
 // Validates against the same regex as the column CHECK so the UI can show a
 // friendly error before the round-trip. RLS scopes the update to the caller's
@@ -134,18 +137,116 @@ export async function updateOwnerPhone(
     };
   }
 
-  try {
-    const { data, error } = await supabase
+  const r = await safe<Gym>(() =>
+    supabase
       .from('gyms')
       .update({ owner_phone: normalized })
       .eq('id', gymId)
       .select()
-      .single();
+      .single(),
+  );
+  if (!r.ok) return { ok: false, error: toGymError(r.error) };
+  if (!r.data) return { ok: false, error: err('not_found', 'Gym not found.') };
+  return { ok: true, data: r.data };
+}
 
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('not_found', 'Gym not found.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
+// Updates the gym's display name (Step 13.4 — onboarding wizard step 1).
+// Validates non-empty + max length at the boundary so the UI can show a
+// friendly error before the round-trip. RLS scopes the update to the
+// caller's gym; passing a foreign gymId returns 'forbidden'.
+//
+// The DB column is `text` with a non-empty CHECK only -- no uniqueness
+// constraint and no max-length cap. We cap at GYM_NAME_MAX_LENGTH at the
+// boundary; a check_violation reaching this point would mean a future DB
+// constraint was added, so we surface it as invalid_name rather than the
+// phone-flavored default from toGymError.
+export async function updateGymName(
+  gymId: string,
+  rawName: string,
+): Promise<GymResult<Gym>> {
+  if (!gymId) return { ok: false, error: err('missing_field', 'Gym is required.') };
+  if (!rawName || !rawName.trim()) {
+    return { ok: false, error: err('missing_field', 'Gym name is required.') };
   }
+
+  const trimmed = rawName.trim();
+  if (trimmed.length > GYM_NAME_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: err(
+        'invalid_name',
+        `Gym name must be ${GYM_NAME_MAX_LENGTH} characters or fewer.`,
+      ),
+    };
+  }
+
+  const r = await safe<Gym>(() =>
+    supabase
+      .from('gyms')
+      .update({ name: trimmed })
+      .eq('id', gymId)
+      .select()
+      .single(),
+  );
+  if (!r.ok) {
+    // Override check_violation → invalid_name; everything else routes
+    // through the shared mapper.
+    if (r.error.code === 'check_violation') {
+      return { ok: false, error: err('invalid_name', 'Gym name is required.') };
+    }
+    return { ok: false, error: toGymError(r.error) };
+  }
+  if (!r.data) return { ok: false, error: err('not_found', 'Gym not found.') };
+  return { ok: true, data: r.data };
+}
+
+// Marks the gym as having finished the first-run onboarding wizard (Step 13).
+// Idempotent: the .is('onboarded_at', null) filter scopes the write to *first*
+// completion -- a second call after the timestamp is set matches zero rows
+// and falls through to a plain re-read, returning the existing row untouched.
+// So the stored timestamp records when the wizard was finished, not the most
+// recent visit.
+//
+// Routing implication: while onboarded_at IS NULL the app redirects to
+// /onboarding via ProtectedRoute (sub-step 13.3). Once this helper sets the
+// timestamp, the wizard is unreachable -- visiting /onboarding redirects to
+// /dashboard. Setting it back to NULL is intentionally not exposed.
+//
+// Why the array-form .select() (no .single()) on the update:
+//   .single() returns PGRST116 when 0 rows match. With the
+//   .is('onboarded_at', null) filter that fires on every idempotent re-call,
+//   which we want to handle as "ok, already done" -- not "not_found". The
+//   array form returns an empty list instead, which is the disambiguation
+//   signal for the fallback read.
+//
+// RLS:
+//   A foreign gymId is silently denied by the USING policy on UPDATE
+//   (0 rows affected, no error), so it falls through to the read. The read
+//   is RLS-scoped too -- foreign gyms produce PGRST116 → not_found.
+//   Explicit 42501 from a WITH CHECK violation still maps to 'forbidden'.
+export async function markGymOnboarded(gymId: string): Promise<GymResult<Gym>> {
+  if (!gymId) return { ok: false, error: err('missing_field', 'Gym is required.') };
+
+  const update = await safe<Gym[]>(() =>
+    supabase
+      .from('gyms')
+      .update({ onboarded_at: new Date().toISOString() })
+      .eq('id', gymId)
+      .is('onboarded_at', null)
+      .select(),
+  );
+
+  if (!update.ok) return { ok: false, error: toGymError(update.error) };
+  if (update.data && update.data.length > 0) {
+    return { ok: true, data: update.data[0] };
+  }
+
+  // Zero rows updated -- either already onboarded (idempotent) or the gym
+  // doesn't exist / isn't mine. Re-read to disambiguate.
+  const read = await safe<Gym>(() =>
+    supabase.from('gyms').select('*').eq('id', gymId).single(),
+  );
+  if (!read.ok) return { ok: false, error: toGymError(read.error) };
+  if (!read.data) return { ok: false, error: err('not_found', 'Gym not found.') };
+  return { ok: true, data: read.data };
 }

@@ -154,6 +154,12 @@ placeholder `+910000000000` (the 0012 default). `resolveOwnerRecipient` maps
 the placeholder to `null` and the orchestrator logs a `skipped` row with
 `error='no_recipient'`. Overwrite with a real E.164 number to opt back in.
 
+**Setting the owner's phone from the app.** Settings → Owner WhatsApp.
+Accepts a bare 10-digit Indian number (auto-prefixed with +91) or any
+already-E.164 international number. While the placeholder is still in place,
+the Dashboard shows an amber "Daily summary is paused" banner that deep-links
+to Settings so the owner can fix it inline.
+
 **Backfilling a missed day.** If the 21:00 IST firing failed (network blip,
 edge function 5xx), replay any day with the `?date=YYYY-MM-DD` override:
 

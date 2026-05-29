@@ -12,7 +12,7 @@ import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import Logo from '../Logo';
 import { cn } from '../../lib/cn';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui';
-import { NAV_ITEMS } from './nav-config';
+import { useVisibleNavItems } from './nav-config';
 
 type SidebarProps = {
   className?: string;
@@ -47,6 +47,7 @@ const FADE_LABEL = 'overflow-hidden whitespace-nowrap transition-[max-width,opac
 
 export default function Sidebar({ className }: SidebarProps) {
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
+  const items = useVisibleNavItems();
 
   useEffect(() => {
     try {
@@ -132,7 +133,7 @@ export default function Sidebar({ className }: SidebarProps) {
         )}
 
         <ul className="flex flex-col gap-1">
-          {NAV_ITEMS.map((item) => {
+          {items.map((item) => {
             const link = (
               <NavLink
                 to={item.to}

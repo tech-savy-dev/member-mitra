@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import PageHeader from '../components/layout/PageHeader';
 import PageShell from '../components/layout/PageShell';
 import OwnerPhoneCard from '../components/settings/OwnerPhoneCard';
+import TeamCard from '../components/settings/TeamCard';
 import {
   Button,
   Card,
@@ -75,6 +76,8 @@ export default function SettingsPage() {
         </Card>
 
         <OwnerPhoneCard gym={auth.gym} />
+
+        <TeamCard />
 
         <Card className="lg:col-span-2">
           <CardHeader>

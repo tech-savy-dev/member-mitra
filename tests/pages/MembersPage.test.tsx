@@ -146,6 +146,7 @@ function authenticated(): AuthState {
       id: 'g1',
       name: 'Iron Temple',
       owner_email: 'a@b',
+      owner_phone: '+919820014523',
       plan_type: 'free',
       country: 'IN',
       currency: 'INR',
@@ -562,5 +563,99 @@ describe('MembersPage', () => {
     await screen.findByText(/no members yet/i);
     // Before clicking, the stub is not mounted.
     expect(screen.queryByTestId('bulk-import-dialog-stub')).not.toBeInTheDocument();
+  });
+});
+
+describe('MembersPage — RBAC §14.4', () => {
+  function authedAs(role: string): AuthState {
+    const base = authenticated() as Extract<AuthState, { status: 'authenticated' }>;
+    return { ...base, profile: { ...base.profile, role } };
+  }
+
+  it('manager keeps Bulk import (members.bulkImport granted)', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('manager'));
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-keep' })],
+    });
+    renderPage();
+    await screen.findAllByRole('button', { name: /actions for rohan sharma/i });
+    expect(screen.getByRole('button', { name: /bulk import/i })).toBeInTheDocument();
+  });
+
+  it('staff loses Bulk import (members.bulkImport denied)', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-keep' })],
+    });
+    renderPage();
+    await screen.findAllByRole('button', { name: /actions for rohan sharma/i });
+    expect(screen.queryByRole('button', { name: /bulk import/i })).not.toBeInTheDocument();
+    // Add member stays -- members.create is granted to every role.
+    expect(screen.getByRole('button', { name: /add member/i })).toBeInTheDocument();
+  });
+
+  it('staff row actions: Edit visible, Delete hidden (members.delete denied)', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-staff' })],
+    });
+    renderPage();
+    const trigger = await screen.findByRole('button', { name: /actions for rohan sharma/i });
+    await user.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: /edit/i })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /^delete$/i })).not.toBeInTheDocument();
+  });
+
+  it('manager row actions: NO money actions (Send link, Record cash hidden), but Delete visible', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authedAs('manager'));
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-mgr', plan_id: 'p-1' })],
+    });
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [makePlan({ id: 'p-1' })] });
+    renderPage();
+    const trigger = await screen.findByRole('button', { name: /actions for rohan sharma/i });
+    await user.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: /edit/i })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /send payment link/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /record cash payment/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /^delete$/i })).toBeInTheDocument();
+  });
+
+  it('staff row actions: Send link + Record cash VISIBLE (staff handles desk payments)', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-staff', plan_id: 'p-1' })],
+    });
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [makePlan({ id: 'p-1' })] });
+    renderPage();
+    const trigger = await screen.findByRole('button', { name: /actions for rohan sharma/i });
+    await user.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: /send payment link/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /record cash payment/i })).toBeInTheDocument();
+  });
+
+  it('owner sees the full row-action menu (Edit / Send link / Record cash / Delete)', async () => {
+    const user = userEvent.setup();
+    mocks.useAuth.mockReturnValue(authedAs('owner'));
+    mocks.listMembers.mockResolvedValue({
+      ok: true,
+      data: [makeMember({ id: 'm-owner', plan_id: 'p-1' })],
+    });
+    mocks.listPlans.mockResolvedValue({ ok: true, data: [makePlan({ id: 'p-1' })] });
+    renderPage();
+    const trigger = await screen.findByRole('button', { name: /actions for rohan sharma/i });
+    await user.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: /edit/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /send payment link/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /record cash payment/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /^delete$/i })).toBeInTheDocument();
   });
 });

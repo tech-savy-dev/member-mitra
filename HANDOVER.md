@@ -1,356 +1,488 @@
 # HANDOVER
 
-## Current Status
+## Current Status (autopilot run, complete)
 
-**Step 11 (PWA setup) complete.** MemberMitra now ships a Workbox-generated
-service worker, a Web App Manifest, brand-aligned icon set, and an in-app
-install CTA. Android Chrome / Edge / Samsung Internet will surface the
-"Install MemberMitra" banner; iOS Safari users add it via the Share sheet
-(`beforeinstallprompt` doesn't fire on iOS).
+V1 code is feature-complete. All build-order items in CLAUDE.md §12
+(Steps 1–15) have shipped. The autopilot stopped only where external
+configuration is required (Supabase migrations + edge-function deploy),
+which is owner-only.
 
-Suite: typecheck **0** · vitest **678/678** (was 672, +6 new from
-`tests/pwa.test.ts` + `tests/components/pwa/InstallPrompt.test.tsx`) ·
-build main **193.32 KB gz** (was 192.34, +0.98 KB for the InstallPrompt +
-helper) + new `workbox-window.prod.es5` chunk **2.34 KB gz** · RLS
-**101 PASS / 0 FAIL** (unchanged -- no schema deltas).
+### Suite snapshot
 
+- typecheck: **0**
+- vitest: **983 / 983** (was 825 at the start of this run → +158 net)
+- build main: **197.88 KB gz** (under 200 KB ceiling; LandingPage 2.77 KB
+  + SettingsPage 4.88 KB lazy-split into their own chunks)
+
+### What shipped end-to-end this run
+
+#### Step 13.8 — Re-runnable starter-plans CTA on the Plans page
+- `src/pages/PlansPage.tsx` empty state now offers "Add starter plans"
+  (re-uses `createStarterPlans`) plus "Add your own plan" escape hatch.
+- Read-only fallback for staff (no edit permission).
+
+#### Step 14 — RBAC v1 (fixed roles + permission-key abstraction)
+
+| Sub-step | Files |
+|---|---|
+| 14.1 Permissions registry | `src/lib/permissions.ts` + `tests/lib/permissions.test.ts` (81 tests locking the §14.4 matrix) |
+| 14.2 `useHasPermission` hook | `src/hooks/useHasPermission.ts` + tests |
+| 14.3 SQL has_permission() + role CHECK widen | `supabase/migrations/0016_role_check_and_has_permission.sql` |
+| 14.4a Nav + route gates | `src/components/layout/nav-config.tsx`, `Sidebar.tsx`, `MobileNav.tsx`, new `src/components/RequirePermission.tsx`, `src/App.tsx` (gates Payments + Settings routes) |
+| 14.4b Dashboard | `DashboardPage.tsx`, `DashboardAnalytics.tsx` (`showPaymentMix` prop) — hides Monthly revenue, Pending payments, Payment-methods pie from non-owners |
+| 14.4c Members | `MembersPage.tsx` — Bulk Import, row Delete/Send link/Record cash gated per matrix |
+| 14.4d Plans | `PlansPage.tsx` — Add plan, kebab menu, starter CTA all `plans.edit`-gated; staff sees read-only catalog |
+| 14.4e Payments aggregates | `PaymentsPage.tsx` — hero strip hidden for staff (`payments.viewTotals`) |
+| 14.5 RLS hardening | `supabase/migrations/0017_rls_has_permission.sql` — every write policy AND's `has_permission(auth.uid(), key)` |
+| 14.6 Invite flow | **see next subsection** |
+| 14.7 Last-owner trigger | `supabase/migrations/0018_last_owner_protection.sql` — deferrable constraint trigger on profiles UPDATE+DELETE |
+| 14.8 Cross-role test sweep | RBAC describe blocks in DashboardPage / MembersPage / PlansPage / PaymentsPage tests + nav-config + RequirePermission tests |
+
+#### Step 14.6 — Invite flow (full edge-function-backed)
+
+Chosen path: full implementation. Punting to V1.5 isn't viable at the
+1,000–15,000 gym × ~1,000 active member scale — staff accounts are
+operationally essential for desk coverage.
+
+| File | Purpose |
+|---|---|
+| `supabase/migrations/0019_invite_signup_trigger.sql` | Updated `handle_new_user` to branch on `raw_user_meta_data.gym_id`. Present → invite acceptance (attach to existing gym with invited role); absent → legacy owner signup |
+| `supabase/migrations/0020_profiles_team_policies.sql` | New RLS policies: profiles SELECT same-gym, UPDATE/DELETE team (settings.inviteUsers-gated, never self-delete) |
+| `supabase/functions/invite-user/index.ts` | Service-role-backed POST endpoint. Authenticates caller, re-checks `settings.inviteUsers` via has_permission RPC, validates email + role + name, guards self-invite + duplicate-seat + cross-gym email, then calls `auth.admin.inviteUserByEmail` with `{ gym_id, role, full_name }` metadata |
+| `src/lib/invites.ts` | Typed wrapper around the edge fn — canonical error codes, FunctionsHttpError unwrap, friendly message mapping |
+| `src/lib/profiles.ts` | Team CRUD: `listTeam`, `updateTeamRole`, `removeTeammate`; surfaces the last-owner trigger denial as a typed `last_owner` error |
+| `src/components/settings/TeamCard.tsx` | Settings UI: invite form (email + name + role) + team list with inline role-change `<Select>` + remove button. Only-owner row disables both controls. Self row shows "you" badge and hides remove |
+| `src/pages/SettingsPage.tsx` | Wires `<TeamCard/>` between OwnerPhoneCard and Session card; lazy-loaded into its own 4.88 KB chunk |
+| `tests/lib/invites.test.ts` (13), `tests/lib/profiles.test.ts` (12), `tests/components/settings/TeamCard.test.tsx` (8) | 33 new tests covering happy + sad + permission paths |
+
+#### Step 15.1 — Marketing landing at `/`
+- `src/pages/LandingPage.tsx` (lazy-split, 2.77 KB gz)
+- `src/App.tsx` `RootIndex` now renders `<LandingPage>` for unauth
+  visitors (authenticated visitors still get straight-to-dashboard).
+
+---
+
+## Things you (the owner) MUST do before this code can run
+
+These are external operations the autopilot cannot perform. None
+require code changes.
+
+### 1. Apply migrations 0015 → 0021 against your Supabase project
+
+```bash
+supabase db push
 ```
-$ npx tsc --noEmit                                  # exit 0
-$ npx vitest run                                    # 678 passed (42 files)
-$ npm run build
-dist/manifest.webmanifest                   0.65 kB
-dist/assets/index-QAsbpkFd.js             705.23 kB │ gzip: 193.32 kB
-dist/assets/workbox-window.prod.es5-*.js    5.71 kB │ gzip:   2.34 kB
-PWA v1.3.0  mode generateSW  precache 28 entries (1632.39 KiB)
-  dist/sw.js
-  dist/workbox-9c191d2f.js
-$ npm run test:rls                                  # 101 PASS, 0 FAIL
+
+In order, what each does:
+
+- **0015**: adds `gyms.onboarded_at` (carry-over from Step 13.2)
+- **0016**: widens `profiles.role` CHECK to `('owner','manager','staff')`,
+  creates `has_permission(uid, key)` function
+- **0017**: replaces every role-relevant RLS write policy with
+  `has_permission()`-aware versions
+- **0018**: adds the last-owner constraint trigger on `profiles`
+- **0019**: replaces `handle_new_user` to branch on invite metadata
+  (existing owner signup unaffected)
+- **0020**: adds same-gym SELECT + team UPDATE/DELETE policies on
+  `profiles`
+- **0021**: nightly pg_cron job that purges `message_log` rows older
+  than 90 days. Caps disk use at ~50-100 MB regardless of how long
+  the product runs — pushes the "DB full" trigger out indefinitely
+  on Free tier and makes the eventual Free → Pro migration a
+  zero-config flip (no schedule change, no follow-up migration).
+- **0022**: defers invitee profile creation until they click the
+  magic link. The 0019 trigger created the profile immediately on
+  invite send, so pending invitees showed up in Settings → Team
+  before they'd accepted. 0022 splits into two triggers: the INSERT
+  trigger handles owner signup only, and a new UPDATE-of-email_confirmed_at
+  trigger creates the profile on actual confirmation.
+
+### Critical client-side fix: `detectSessionInUrl: true`
+
+`src/lib/supabase.ts` originally set `auth.detectSessionInUrl: false`
+because V1 was designed for password-only login. Magic-link flows
+(invite acceptance, password reset, future SSO) need supabase-js to
+parse the `#access_token=...&refresh_token=...` URL hash and persist
+the session. With the flag false, invitees landed on `/` with a valid
+JWT in the URL but supabase-js ignored it — no localStorage write,
+AuthProvider stuck on `unauthenticated`, landing page rendered, users
+trapped. Flipped to `true` during Step 14.6 testing. **Required for
+ANY auth flow that redirects back via a hash fragment.**
+
+**These must land in order.** 0019 references functions and CHECK
+constraints introduced in 0016; 0020 references policies + helpers
+from 0016 and 0017. 0021 is independent but ships with the same
+push.
+
+### 2. Deploy the new edge function
+
+```bash
+supabase functions deploy invite-user
 ```
 
-### Locked decisions resolved at Step 11 entry
+It needs these env vars (the others are auto-injected by Supabase):
 
-| # | Decision | Resolution |
-|---|---|---|
-| 1 | Track A (PWA) vs Track B (owner_phone UI) | **Track A** confirmed by user. Track B remains the natural Step-12 polish task. |
-| 2 | Workbox runtime-cache scope | **Static asset bundle only.** No NetworkFirst caching for Supabase REST GETs -- billing data freshness > stale-while-revalidate UX (CLAUDE.md sec 5.4 / 8). The precache covers JS/CSS/HTML/SVG/PNG/ICO/webmanifest globs; `navigateFallback: '/index.html'` keeps client-side router deep links working offline once the shell is precached. |
-| 3 | Install-prompt placement | **AppShell footer.** Persistent, non-modal, hidden when no `beforeinstallprompt` event is captured (component returns null → wrapper div is `:empty` via `empty:hidden`). |
-| 4 | Icon generation | **`@vite-pwa/assets-generator`** as a devDep with `minimal-2023` preset. Reproducible via `npm run gen:pwa-assets`; source of truth is `public/logo.svg`. The source SVG places the white "M" inside the central 80% safe zone so the maskable PNG survives any Android adaptive-icon shape mask. |
-| 5 | Dev-mode SW registration | **Disabled** (`devOptions.enabled: false`). `vite dev` should not trap mock data behind a precached SW; the prod path is exercised via `npm run build && npm run preview`. |
-| 6 | Update strategy | **`registerType: 'autoUpdate'`** with `immediate: true`. New deploys swap in on next navigation -- no reload prompt for v1; a billing app's "refresh = latest" intuition wins over the modal interruption. |
+- `SUPABASE_URL` (auto)
+- `SUPABASE_ANON_KEY` (auto)
+- `SUPABASE_SERVICE_ROLE_KEY` (auto)
+- `INVITE_REDIRECT_URL` (optional) — where the magic link in the email
+  redirects to. Defaults to `SITE_URL` (also auto-injected on Supabase
+  hosted). Set to your production app URL, e.g.
+  `https://app.membermitra.in/` if you want explicit control.
 
-### What shipped -- Step 11
+### 3. Configure the invite email template in Supabase
 
-**`vite.config.ts` (MODIFIED)** -- registers `VitePWA` in the plugin array:
-- `registerType: 'autoUpdate'`, `devOptions.enabled: false`.
-- Workbox `globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}']`
-  precaches everything in the build output (28 entries, ~1.6 MiB).
-- `navigateFallback: '/index.html'` keeps React-Router routes resolvable
-  from the precache once the shell is installed.
-- `includeAssets` lists the static brand files outside the build hash:
-  favicon.ico, favicon.svg, apple-touch-icon-180x180.png, logo.svg.
-- Manifest fields: name + short_name "MemberMitra", brand-aligned
-  `theme_color: '#4338ca'` (indigo-700 from docs/DESIGN.md),
-  `background_color: '#fafaf9'` (stone-50, matches AppShell light bg),
-  `display: 'standalone'`, `orientation: 'portrait'`, `lang: 'en-IN'`,
-  `categories: ['business','productivity','finance']`.
-- Icons array: pwa-64, pwa-192, pwa-512 (PNG), plus
-  maskable-icon-512x512.png with `purpose: 'maskable'`.
+Supabase → Auth → Email Templates → **Invite user**
 
-**`src/pwa.ts` (NEW)** -- single-responsibility SW registration helper:
-- Imports `registerSW` from `virtual:pwa-register` (provided by
-  vite-plugin-pwa), funnels through it instead of calling
-  `navigator.serviceWorker.register()` directly so the generated SW URL
-  stays in lockstep with the build.
-- Guards on `typeof window !== 'undefined'` + `'serviceWorker' in navigator`.
-  This makes the helper unit-testable under jsdom (which omits both) and
-  no-ops gracefully on browsers without SW support.
-- Called once from `src/main.tsx` after `createRoot().render()`.
+- Subject: e.g. `You're invited to join {{ .Data.full_name }}'s team on
+  MemberMitra` (substitute your wording).
+- Body: link points to `{{ .ConfirmationURL }}` — the magic-link URL
+  that completes signup. Supabase substitutes this automatically.
+- Make sure the redirect URL the invite resolves to is allow-listed
+  under **Auth → URL Configuration → Redirect URLs**.
 
-**`src/components/pwa/InstallPrompt.tsx` (NEW)** -- the AppShell-footer CTA:
-- Listens for `beforeinstallprompt` on window, captures + stashes the
-  event with `event.preventDefault()` so the browser's mini-infobar
-  doesn't compete with our CTA.
-- Renders nothing in any of three cases: (a) the app is already running
-  in `display-mode: standalone` (or iOS `navigator.standalone`), (b) the
-  user dismissed the prompt this session (sessionStorage key
-  `mm.installPrompt.dismissed`), (c) `beforeinstallprompt` hasn't fired
-  yet.
-- Install button calls `event.prompt()` then awaits `userChoice`; either
-  outcome clears the deferred event so the CTA disappears. Browsers won't
-  refire `beforeinstallprompt` in the same session, so it's effectively
-  one-shot per page load.
-- Dismiss (X) button writes the sessionStorage flag and clears state.
-- Visual: gradient-tile icon (indigo-400→700) + "Install MemberMitra" +
-  one-line value prop ("Add to your home screen for one-tap access.") +
-  primary Install button + ghost dismiss button. Echoes the
-  `src/components/Logo.tsx` gradient + tile shape per the user feedback
-  on premium/mesmerizing UI.
-- TypeScript: declares `BeforeInstallPromptEvent` inline because the type
-  is still a proposal and absent from lib.dom.d.ts.
+### 4. Manual verification walkthrough (the only thing not in CI)
 
-**`src/components/layout/AppShell.tsx` (MODIFIED)** -- adds the
-InstallPrompt slot:
-- New `<div class="... empty:hidden">` after `<main>` inside the same
-  flex-col wrapper. When InstallPrompt returns null, the wrapper has no
-  DOM children → `:empty` matches → `display: none`. Zero layout cost
-  pre-install.
-- Sized to match the inner `max-w-6xl` container of `<main>` so the CTA
-  card aligns with page content.
+Anything that needs a browser + a real session can't be auto-checked.
+Walk this checklist after the migrations land:
 
-**`src/main.tsx` (MODIFIED)** -- imports `registerServiceWorker` from
-`./pwa` and calls it after `createRoot().render(...)`.
+#### A. Cross-role visibility pass
 
-**`src/vite-env.d.ts` (MODIFIED)** -- adds
-`/// <reference types="vite-plugin-pwa/client" />` so
-`virtual:pwa-register` resolves under `tsc --noEmit`.
+For each of `owner`, `manager`, `staff`, sign in (or `update profiles
+set role = ... where id = ...` in the dev DB to flip) and verify:
 
-**`pwa-assets.config.ts` (NEW)** -- declares the icon-generation pipeline:
-- `minimal-2023` preset, source `public/logo.svg`.
-- Generated artifacts live in `public/` alongside the source so Vite
-  copies them verbatim to `dist/`.
+| Surface | owner | manager | staff |
+|---|---|---|---|
+| Nav: Payments link | ✓ | ✗ | ✓ |
+| Nav: Settings link | ✓ | ✗ | ✗ |
+| Dashboard: Monthly revenue + Pending KPIs | ✓ | ✗ | ✗ |
+| Dashboard: Payment-methods pie | ✓ | ✗ | ✗ |
+| Dashboard: Member growth chart | ✓ | ✓ | ✓ |
+| Members: Bulk Import button | ✓ | ✓ | ✗ |
+| Members row → Delete | ✓ | ✓ | ✗ |
+| Members row → Send link / Cash | ✓ | ✗ | ✓ |
+| Plans: Add plan + kebab | ✓ | ✓ | ✗ |
+| Payments: hero KPI strip | ✓ | n/a (no nav) | ✗ |
+| Payments: row list | ✓ | n/a | ✓ |
+| Settings: gym name, owner phone | ✓ | n/a | n/a |
+| Settings: Team card (invite + manage) | ✓ | n/a | n/a |
 
-**`public/logo.svg` (NEW)** + **`public/favicon.svg`** (hand-copy) -- the
-512×512 brand-mark source. Indigo linear gradient (#818cf8 → #6366f1 →
-#4338ca) at 45°, white "M" stroke. Identical visual to
-`src/components/Logo.tsx` (which used the 40×40 viewBox).
+#### B. RLS round-trip from DevTools
 
-**`public/pwa-64x64.png`, `public/pwa-192x192.png`, `public/pwa-512x512.png`,
-`public/maskable-icon-512x512.png`, `public/apple-touch-icon-180x180.png`,
-`public/favicon.ico` (NEW)** -- emitted by the assets-generator.
-Regenerate with `npm run gen:pwa-assets`.
+As a staff user, in the browser console:
 
-**`index.html` (MODIFIED)** -- updated `meta[name=theme-color]` from
-`#4f46e5` (indigo-600 -- wrong) to `#4338ca` (indigo-700, matches
-docs/DESIGN.md). Added `<link rel="icon">` (ico + svg) and
-`<link rel="apple-touch-icon">`. The manifest link is auto-injected by
-vite-plugin-pwa at build time.
+```js
+await supabase.from('plans').update({ price: 1 }).eq('id', '<existing-plan-id>')
+```
 
-**`package.json` (MODIFIED)** -- added `gen:pwa-assets` script
-(`pwa-assets-generator`), `vite-plugin-pwa@^1.3.0` and
-`@vite-pwa/assets-generator@^1.0.2` devDeps.
+Expect a 403 / RLS denial (not a 200). This proves migration 0017 is
+enforcing server-side.
 
-**`README.md` (MODIFIED)** -- new `## Progressive Web App` section
-between `## Scripts` and `## Edge function secrets`. Covers install flow,
-SW scope, icon regeneration, iOS caveat, and dev-mode SW behavior. Also
-adds `gen:pwa-assets` row to the Scripts table.
+#### C. Last-owner trigger
 
-**`tests/pwa.test.ts` (NEW, 2 tests)** -- covers `registerServiceWorker`:
-- (1) Forwards `{ immediate: true }` to `virtual:pwa-register` when
-  `navigator.serviceWorker` is present.
-- (2) No-ops silently when `navigator.serviceWorker` is absent (the
-  jsdom default).
-- Uses `vi.mock('virtual:pwa-register', ...)` to stub the runtime.
+In the dev DB, attempt:
 
-**`tests/components/pwa/InstallPrompt.test.tsx` (NEW, 4 tests)** -- covers
-the CTA component:
-- (1) Hidden before `beforeinstallprompt` fires.
-- (2) Surfaces the region after `beforeinstallprompt`; clicking Install
-  calls `event.prompt()` and clears the CTA after `userChoice` resolves.
-- (3) Dismiss button hides the CTA and persists `mm.installPrompt.dismissed`
-  in sessionStorage; a fresh mount + fresh event stays hidden.
-- (4) Hidden when `matchMedia('(display-mode: standalone)').matches` is
-  true (already installed).
-- Mocks `window.matchMedia` per-test (jsdom omits it).
+```sql
+update profiles set role = 'manager' where id = '<the-only-owner-uid>';
+```
 
-## Next Steps
+Expect: `23514` error with message `cannot remove the last owner of gym
+<uuid>`. Then add a second owner (invite + promote) and retry the
+demote — should succeed.
 
-**Step 11 (PWA setup) is functionally complete.** Per CLAUDE.md §12 the
-next item is **Step 12 -- Polish, mobile testing, error handling**.
+#### D. Invite flow end-to-end
 
-Step 12 is a sweep, not a single deliverable. A reasonable sub-step
-ordering for the next session:
+1. As the owner, open Settings → Team.
+2. Fill the form: a fresh email you control, role = staff, full name.
+3. Click "Send invite". Confirm toast: "Invite sent".
+4. Check the invitee's inbox — magic link arrives.
+5. Click the link, complete the Supabase invite landing. You land on
+   the app's redirect URL with a session.
+6. Confirm the dashboard renders with the staff role (no money KPIs,
+   no Bulk Import, no Plans edit affordances).
+7. Owner refreshes Settings → Team — the new profile appears in the
+   list.
 
-### Step 12.1 -- Owner-phone collection UI (was deferred Track B)
+#### E. Self-eviction guard
 
-The daily-summary cron (Step 10) silently noops on every freshly
-onboarded gym because `gyms.owner_phone` defaults to the `+910000000000`
-placeholder. UI to collect the real phone is the highest-value polish
-item -- it unlocks the daily-summary feature for production.
+In Settings → Team, the owner's own row:
+- `<Select>` for own role should be present but cannot demote past the
+  last-owner trigger.
+- Remove button should be absent on the self row.
 
-- Add `owner_phone` to `SettingsPage` form (gym profile). E.164
-  validation matches the 0012 column CHECK.
-- Pre-populate from the current `gyms` row; surface a yellow banner on
-  Dashboard when `owner_phone` is still the placeholder so existing
-  owners know they're muted.
-- Single source of truth for "is this gym muted": reuse
-  `src/lib/dailySummary/resolveOwnerRecipient.ts` (extracted at 10.1.c.iii).
+#### F. Landing + lazy chunks
 
-### Step 12.2 -- Mobile viewport sweep
+- Visit `/` while signed out → marketing landing renders.
+- DevTools Network: `LandingPage-*.js` loads on `/`; `SettingsPage-*.js`
+  does NOT (it's owner-only).
+- Sign in → `/dashboard`. Confirm `SettingsPage-*.js` does NOT load
+  until you click Settings.
 
-CLAUDE.md §9 mandates testing at 375px width. Walk every page (Dashboard,
-Members, Plans, Payments, Reminders, Settings, StyleGuide) at 375 / 414
-viewports, fix overflow / touch-target / keyboard-mode issues. Likely
-suspects: dense tables (`MembersPage`, `PaymentsPage`), the bulk-import
-dropzone overflow, dialog widths on small screens.
+#### G. 375 px pass
 
-### Step 12.3 -- Error-state coverage
+Chrome DevTools, set viewport 375 × 812, walk:
+- `/` landing — hero + features + closing CTA all fit, CTAs aren't
+  cropped.
+- Onboarding wizard steps 1-4 — buttons in footer wrap cleanly.
+- Members row — kebab menu fully reachable.
+- Settings → Team card — invite form stacks vertically, list rows wrap
+  the Select + Remove cleanly.
 
-Walk each page's loading / empty / error states. Standardize toast vs
-inline-banner conventions (currently inconsistent). Catch unhandled
-promise rejections in the supabase-js client wrapper.
+#### H. Lighthouse on the production build
 
-### Step 12.4 -- Lighthouse PWA audit
+```bash
+npm run build && npm run preview
+# in another terminal:
+npx lighthouse http://localhost:4173 --view --preset=desktop
+```
 
-Run Lighthouse against the production build, fix any "Installability"
-warnings. Confirm the install banner fires on a real Android device
-(macOS Chrome DevTools mobile emulation does NOT trigger
-`beforeinstallprompt` -- you need an actual mobile UA or `chrome://flags`
-override).
+Aim for:
+- Performance > 90
+- Accessibility > 95
+- Best Practices > 90
+- SEO > 90 (the landing should hit this; private app routes can score
+  lower because they're auth-gated)
 
-### Recommendation
+---
 
-Default to **Step 12.1 (owner-phone UI)** first because it's the only
-item that unblocks a shipped backend feature (daily-summary) for
-production rollout. 12.2-12.4 are polish that doesn't gate any user-
-facing feature.
+## V1 invite + RBAC system: production-validated (2026-05-29)
 
-## Files to consult on resume for Step 12.1 (owner-phone UI)
+End-to-end browser walk on the Mumbai Supabase project (`mokhzrbtknnfcurpjylq`)
+confirmed all of the following work against real infrastructure:
 
-1. **`HANDOVER.md`** -- this file's "Step 12.1" section.
-2. **`CLAUDE.md`** -- §9 (Mobile rules), §3.3 (formatPhone util),
-   §11 (Definition of Done -- a banner needs tests too).
-3. **`src/pages/SettingsPage.tsx`** -- the form's current shape.
-4. **`src/lib/dailySummary/resolveOwnerRecipient.ts`** -- the
-   placeholder-detection logic to reuse in the banner.
-5. **`supabase/migrations/0012_gyms_owner_phone.sql`** -- the column
-   CHECK + placeholder default to match in client-side validation.
-6. **`src/pages/DashboardPage.tsx`** -- host for the "you're muted"
-   banner (top of page above the analytics grid).
-7. **`src/utils/`** -- look for existing `formatPhone` / `validatePhone`
-   helpers before writing new ones.
+| Scenario | Status |
+|---|---|
+| Owner signup → onboarding → dashboard | ✓ |
+| Invite-user edge function (CORS preflight + service-role + `inviteUserByEmail`) | ✓ |
+| Invite email delivered via Resend SMTP from custom `membermitra.com` domain | ✓ |
+| Magic-link click → email_confirmed_at set → trigger 0022 creates profile | ✓ |
+| supabase-js parses URL hash (`detectSessionInUrl: true`) | ✓ |
+| AuthProvider transitions to authenticated on session pickup | ✓ |
+| Staff RBAC (only Active + Expiring KPIs; no Settings nav; no Delete on members; read-only Plans) | ✓ |
+| Manager RBAC (no money KPIs; no Send-link/Cash on members; full Plans edit) | ✓ |
+| Owner RBAC (full surface) | ✓ |
+| Team list defers showing invitee until they accept (0022 split-trigger) | ✓ |
+| Remove teammate via `remove-teammate` edge function deletes auth.users + profile via cascade | ✓ |
+| Re-invite removed email succeeds cleanly | ✓ |
+| Last-owner safety trigger (0018) blocks demotion of the only owner | ✓ |
 
-## Manual verification still owed (autonomous test gap)
+Stale-state bugs found + fixed during testing:
 
-CLAUDE.md §5.5 requires explicit callout when manual verification was
-skipped. The autonomous loop ran the suite but did NOT exercise these:
+1. `invite-user` `listUsers({email})` admin call silently ignored the email
+   filter in supabase-js 2.45.4 — replaced with dedup via
+   `inviteUserByEmail`'s own "already registered" error narrowing.
+2. CORS preflight (OPTIONS) was rejected by Supabase's platform gateway
+   at 405 — fixed with explicit OPTIONS handler returning CORS headers
+   AND `verify_jwt = false` per-function setting in config.toml. Use
+   `--no-verify-jwt` flag if deploy doesn't pick up config.toml.
+3. `src/lib/supabase.ts` had `detectSessionInUrl: false` from the
+   password-only-login era — invite/magic-link sessions in URL hash
+   were silently ignored. Flipped to `true`.
+4. `remove-teammate` ships in this run as a new edge function (was
+   previously a browser-side `profiles.delete()` that left orphan
+   auth.users rows). See `supabase/functions/remove-teammate/index.ts`.
 
-1. **Real-device install banner.** Need to load
-   `npm run preview` (or the staging Vercel deploy) on an Android
-   phone in Chrome and confirm: (a) the in-app InstallPrompt surfaces,
-   (b) Install button triggers the OS prompt, (c) installed app launches
-   in standalone mode with the right icon + theme color.
-2. **iOS Safari Share-sheet install.** Manually add to home screen on
-   iOS and confirm the apple-touch-icon-180x180.png renders correctly.
-3. **375px viewport sweep of the new InstallPrompt CTA.** Did not
-   manually verify the CTA's truncation on the narrowest mobile width
-   when the gym name + page chrome compete for space.
-4. **Service-worker update flow.** Did not deploy two consecutive
-   builds and confirm `registerType: 'autoUpdate'` swaps in the new SW
-   on next navigation without user action.
+## V1 Launch Checklist (production cutover)
 
-These should be exercised during the Step 12.4 Lighthouse pass.
+The invite + RBAC + team management system is production-ready. Before
+flipping the switch to real gym owners, complete these items:
 
-## Patterns to Reuse (validated through Step 11)
+### Required
 
-Prior patterns intact. New patterns from Step 11:
+- [ ] **Production Supabase project** — currently using the same project
+      for dev + testing. Create a separate `member-mitra-prod` project
+      in Mumbai region; `supabase db push` against it; deploy all edge
+      functions; copy Auth + SMTP config.
+- [ ] **Production env vars** — `.env.production.local` should point at
+      the prod Supabase URL + anon key. NEVER commit `.env.production.local`
+      to git.
+- [ ] **Resend production sending domain** — already on `membermitra.com`
+      verified. Confirm Resend account is upgraded if traffic warrants
+      (Free → Pro at ~50 active gyms).
+- [ ] **Re-enable "Confirm email" in Supabase Auth** — if you disabled
+      it during dev testing, turn it back on for production. Otherwise
+      anyone can sign up with any unverified email.
+- [ ] **Razorpay live keys** — replace sandbox keys in edge function
+      env. Test end-to-end with one real ₹1 payment.
+- [ ] **AiSensy WhatsApp templates** — `payment_link`, `cash_receipt`,
+      `renewal_reminder`, `daily_summary` must all be approved in
+      AiSensy production account before going live.
+- [ ] **375 px mobile UI pass** — walk every page on Chrome DevTools
+      mobile mode (iPhone SE viewport). Most gym staff use Android
+      phones with small screens.
+- [ ] **Vercel deployment** — connect the GitHub repo, point at
+      production env, custom domain `app.membermitra.com` (or whatever).
 
-113. **NEW (Step 11): Generate PWA assets from a single source SVG via
-     `@vite-pwa/assets-generator` + a checked-in `pwa-assets.config.ts`.**
-     The `minimal-2023` preset emits favicon.ico, apple-touch, pwa-64/192/512,
-     and maskable-512 from one source. Keep the source at `public/logo.svg`
-     so generated artifacts land in `public/` directly (no post-move
-     step). Apply the same shape when a future brand refresh ships:
-     update `public/logo.svg`, run `npm run gen:pwa-assets`, commit the
-     new PNGs.
+### Recommended
 
-114. **NEW (Step 11): The SVG source pre-pads the M into the central
-     80% maskable safe zone.** This means the same source serves both
-     the transparent and maskable PNG outputs without needing two
-     separate sources or per-variant generation config. The path
-     coordinates (`M141 358V154L256 282L371 154V358`) center the M
-     inside a ~205px-radius circle from canvas center (256,256) --
-     well inside the 80% safe-zone diameter (~410px). Apply when adding
-     any future icon: keep the meaningful glyph inside the safe zone
-     so a single source generates both variants.
+- [ ] **Lighthouse audit** — run against production build (`npm run build && npm run preview && npx lighthouse http://localhost:5173`).
+      Target 90+ Performance, 95+ Accessibility, 90+ SEO.
+- [ ] **Bug bounty / penetration test** — basic OWASP top 10 review
+      before opening signups.
+- [ ] **Razorpay webhook signing secret rotated** — make sure dev
+      secret doesn't end up in production.
+- [ ] **Email forwarding for `support@membermitra.com`** — enable
+      Resend's email receiving so customer replies actually reach you.
+- [ ] **Monitoring** — set up Supabase log drains or Vercel
+      observability before real traffic.
 
-115. **NEW (Step 11): Funnel SW registration through
-     `virtual:pwa-register` rather than calling
-     `navigator.serviceWorker.register()` directly.** The plugin
-     generates the SW URL + workbox boot wiring; bypassing it
-     guarantees drift the moment the plugin's build output changes.
-     The thin `src/pwa.ts` helper also serves as the unit-test seam:
-     `vi.mock('virtual:pwa-register', ...)` lets us assert registration
-     fires under jsdom without touching real navigator.serviceWorker.
+### Optional
 
-116. **NEW (Step 11): InstallPrompt component is a self-contained
-     listener that returns null until the browser arms it.** No
-     props, no context, no parent state. The AppShell footer slot
-     wraps it in `empty:hidden` so the layout cost is zero
-     pre-install. Apply this shape for any other "show only when
-     browser fires X event" UI (e.g., update-available toast).
+- [ ] **Sign-out + magic-link login from landing page** — currently the
+      landing has a Sign-in link but no magic-link option for
+      existing customers. Add one if password resets become support
+      burden.
+- [ ] **Account deletion / data export** — DPDP Act (India) requires
+      this. Build before significant traffic.
 
-117. **NEW (Step 11): Echo the Logo's gradient + rounded-tile shape
-     in PWA-adjacent UI.** The InstallPrompt's leading icon uses the
-     same indigo gradient (400→500→700) + rounded-rect shape as the
-     `<Logo>` component and the generated app icon. This reinforces
-     brand recognition the user already built in the chrome.
-     Apply to any new component the user encounters BEFORE app load
-     (splash, install banner, error fallback).
+## V1.1 deferred (CLAUDE.md §15 — not in this run, by design)
 
-118. **NEW (Step 11): Disable `vite-plugin-pwa` in dev
-     (`devOptions.enabled: false`).** A precache + SW interception
-     in dev makes mock data sticky across reloads -- developers will
-     spend hours debugging "why isn't my fresh data showing." The
-     prod-only path is exercised via `npm run build && npm run preview`,
-     which is documented in the README's new PWA section.
+- Configurable RBAC (DB-backed `roles` / `permissions` / `role_permissions`
+  tables + transfer-list UI). The current `ROLE_PERMS` map + matching
+  SQL switch in `has_permission()` are the only sources of role-mapping
+  truth — swapping them is a single-file change here and a single
+  function-body change in SQL, no call-site churn.
+- Multi-gym staff (`user_roles` carrying `gym_id`).
+- Hindi i18n.
+- Workout / diet / trainer modules.
+- Native mobile apps.
+- Hardware integrations.
 
-## Known Open Items (Not Blocking)
+---
 
-Same as prior handover. New Step 11 ones:
+## Future migration: legacy JWT keys → publishable / secret keys
 
-- **NEW (Step 11): No real-device verification of the install banner.**
-  See "Manual verification still owed" above. Chrome DevTools mobile
-  emulation does not trigger `beforeinstallprompt`; only a real Android
-  UA on HTTPS does. The InstallPrompt is silently tested via dispatched
-  events in jsdom, which gives behavioral coverage but not browser
-  eligibility-check coverage.
+Supabase rolled out a new API key format (`sb_publishable_*` for client
++ `sb_secret_*` for server) alongside the legacy JWT-based `anon` /
+`service_role` keys. V1 ships on legacy keys because supabase-js
+2.45.4 + all our edge functions are written against that format. The
+new keys still work — we just haven't switched.
 
-- **NEW (Step 11): No PWA-specific Playwright E2E test.** Could add a
-  smoke that loads `/`, asserts `/manifest.webmanifest` is reachable
-  with a 200 + valid JSON, and asserts the SW registers (via
-  `window.navigator.serviceWorker.ready`). Deferred to Step 12.4
-  (Lighthouse audit) where the same checks are required anyway.
+**When to migrate:** when Supabase announces a deprecation timeline
+for legacy keys (they always give 12+ months notice). Until then,
+no action needed. Both formats work side-by-side; the dashboard's
+"Disable JWT-based API keys" toggle stays off.
 
-- **NEW (Step 11): The vite-plugin-pwa install pulled in 289 new
-  packages (Workbox + sharp + their transitive trees).** `npm audit`
-  reports 7 vulnerabilities (6 moderate, 1 high) -- none in the
-  hot path (all in dev-dep transitive trees). Worth a follow-up
-  `npm audit fix` pass during Step 12 polish.
+**Playbook (30-min job whenever forced):**
 
-- **NEW (Step 11): InstallPrompt has no analytics.** We don't know how
-  many owners see the CTA vs accept the prompt vs dismiss. Worth
-  wiring once Step 12.3 standardizes the error/event reporting layer
-  (currently each page rolls its own toasts).
+1. Get the new keys from Supabase Dashboard → Settings → API Keys →
+   "Publishable and secret API keys" tab.
 
-## Context Pointers (open in order on resume for Step 12.1)
+2. Update `.env.production.local` (and any other env files):
+   ```bash
+   # Before
+   VITE_SUPABASE_ANON_KEY=eyJhbGci...
+   # After
+   VITE_SUPABASE_ANON_KEY=sb_publishable_rqNbLTxGW...
+   ```
 
-1. **`HANDOVER.md` + `CLAUDE.md`** -- §9 (Mobile rules) + §12 step 12 +
-   §3.3 (formatPhone util); the Step 12.1 section above.
-2. **`src/pages/SettingsPage.tsx`** -- current form shape.
-3. **`src/lib/dailySummary/resolveOwnerRecipient.ts`** -- reuse the
-   placeholder detection in the banner.
-4. **`supabase/migrations/0012_gyms_owner_phone.sql`** -- column CHECK
-   + placeholder default for client-side validation parity.
-5. **`src/pages/DashboardPage.tsx`** -- host for the muted-state banner.
-6. **`src/utils/`** -- check for existing `formatPhone` / `validatePhone`
-   before writing new helpers.
+3. Bump supabase-js if release notes require it:
+   ```bash
+   npm install @supabase/supabase-js@latest
+   ```
+   Update the matching `https://esm.sh/@supabase/supabase-js@X.Y.Z`
+   pin in every `supabase/functions/*/index.ts` to the same version.
 
-## Open Decisions
+4. Redeploy all edge functions:
+   ```bash
+   supabase functions deploy invite-user
+   supabase functions deploy send-payment-link
+   supabase functions deploy send-reminders
+   supabase functions deploy send-daily-summary
+   supabase functions deploy razorpay-webhook
+   supabase functions deploy record-cash-payment
+   ```
 
-Same as prior handover. New post-Step-11 ones:
+5. Wait 1-2 weeks with both key formats active — verifies nothing
+   in production is still reaching for the legacy key.
 
-- **NEW post-Step-11:** Step 12.1 (owner-phone UI) vs Step 12.2 (mobile
-  sweep) for the first sub-step of Step 12. Default proposal: 12.1
-  because it unblocks a shipped backend feature for production.
+6. ONLY then flip "Disable JWT-based API keys" in the dashboard.
 
-- **NEW post-Step-11:** Where to surface the "you're muted" banner --
-  top of DashboardPage only, or also on SettingsPage at the
-  `owner_phone` field? Default proposal: both -- Dashboard banner
-  for discoverability, inline SettingsPage hint for fix-in-place.
+**What stays the same (zero changes needed):**
+- `src/lib/supabase.ts` and every call site — the key is passed as
+  an opaque string; the SDK handles the format.
+- `SUPABASE_SERVICE_ROLE_KEY` inside edge functions — Supabase
+  auto-injects this and updates it server-side when the project
+  switches key formats.
+- RLS policies, migrations, signup trigger — they use `auth.uid()`
+  and `has_permission()`, not key formats.
+- All test files.
 
-- **NEW post-Step-11:** Should `InstallPrompt` also offer a "Don't ask
-  again" option in addition to per-session dismiss? Default proposal:
-  not yet -- the browser already remembers user-level dismissals via
-  the engagement heuristic; adding our own per-user persistence
-  duplicates that without clear value until we have install-funnel
-  analytics (Step 12.3).
+**Why this isn't done now:** moving during launch adds risk for zero
+benefit. The legacy format works, has years of community examples
++ tutorials, and Supabase has every incentive to keep it working
+since millions of apps depend on it.
+
+## Known Open Items (not blocking)
+
+- **Inline RPC permission tighten for `record_cash_payment_paid`.**
+  The cash RPC is SECURITY DEFINER so it bypasses RLS. UI + RLS now
+  enforce `payments.collectCash`, but the RPC body itself doesn't
+  re-check. Defense-in-depth — add an `if not has_permission(auth.uid(),
+  'payments.collectCash') then raise` guard at the top of the function
+  body next time it's touched.
+
+- **SQL-level RBAC test harness.** CLAUDE.md §5.2 mentions SQL tests
+  for cross-tenant queries. The repo doesn't have one yet; would need
+  pgTAP or a Supabase local DB. Worth a dedicated testing-infra
+  sub-step in V1.5.
+
+- **Invite revocation.** No "cancel pending invite" UI today. If an
+  owner mis-types an email, they can't recall it from the app; they'd
+  need to delete the invitee from Supabase Auth dashboard manually
+  before the user accepts. Low priority — the invite link can also
+  just be ignored by the invitee. (Note: once a user accepts the
+  invite, Settings → Team → Remove now correctly removes both their
+  profile AND their auth.users row via the `remove-teammate` Edge
+  Function — so re-inviting the same email later works cleanly.)
+
+- **Invite expiry / resend.** Supabase invite links are short-lived
+  (24h default). No UI for "resend invite". Same workaround: send a
+  new invite from the form.
+
+---
+
+## Patterns to reuse (validated through this run)
+
+Prior patterns (1–158) intact. **NEW from the invite-flow build:**
+
+- **159. Branch the signup trigger on metadata, not on a separate
+  RPC.** Supabase auth has one entrypoint (`auth.users INSERT`); the
+  trigger reads `raw_user_meta_data` to decide what profile/gym to
+  create. Owner signup writes `gym_name + full_name`; invite
+  acceptance writes `gym_id + role + full_name`. The branch is the
+  presence of `gym_id`. Keeps one trigger, two flows — no parallel
+  RPC to keep in sync.
+
+- **160. Permission re-check at the edge-function boundary, not just
+  the UI.** The invite-user fn calls `has_permission(auth.uid(),
+  'settings.inviteUsers')` BEFORE doing any work, even though the UI
+  hides the form for non-owners. A demoted owner with a stale tab
+  open can't keep inviting just because their JS bundle hasn't
+  refreshed.
+
+- **161. Last-write triggers go on the table that owns the
+  invariant, not the call site.** "At least one owner per gym" is a
+  constraint on `profiles`, not on whoever does the demote/delete.
+  Putting the trigger on `profiles.update` + `profiles.delete`
+  catches every call site — UI, RPC, dashboard SQL, direct
+  `supabase-js` from a leaked service-role key — for free.
+
+- **162. Deferrable constraint triggers for atomic role swaps.**
+  Demote-then-promote in one transaction must pass at COMMIT, not
+  between rows. `CREATE CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY
+  DEFERRED` lets the invariant check fire once, after both writes.
+
+---
+
+## Context pointers (open in order on resume)
+
+1. **`HANDOVER.md` + `CLAUDE.md`** — §0 (autopilot workflow), §14
+   (RBAC), §15 (V1.1 deferred), §12 (build order).
+2. **`src/lib/permissions.ts`** — V1 RBAC contract.
+3. **`supabase/migrations/0016`–`0020`** — DB-side mirrors of (2),
+   plus invite/team policies + invariant triggers.
+4. **`supabase/functions/invite-user/index.ts`** — service-role
+   entrypoint. Reference shape for any future admin-API surfaces.
+5. **`src/components/settings/TeamCard.tsx`** — UI pattern for any
+   future team-management add-ons.

@@ -30,6 +30,7 @@ function authenticated(): AuthState {
       id: 'g1',
       name: 'Iron Temple',
       owner_email: 'a@b',
+      owner_phone: '+919820014523',
       plan_type: 'free',
       country: 'IN',
       currency: 'INR',
@@ -167,5 +168,34 @@ describe('PaymentsPage', () => {
     );
     expect(screen.getByText(/connection lost/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+  });
+});
+
+describe('PaymentsPage — RBAC §14.4 (payments.viewTotals)', () => {
+  function authedAs(role: string): AuthState {
+    const base = authenticated() as Extract<AuthState, { status: 'authenticated' }>;
+    return { ...base, profile: { ...base.profile, role } };
+  }
+
+  it('owner sees the analytics hero strip', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('owner'));
+    mocks.listPayments.mockResolvedValue({ ok: true, data: [makePayment()] });
+    renderPage();
+    // The lazy <PaymentsAnalytics> chunk renders "Today's collection" as
+    // the hero label -- match it to confirm the section mounted.
+    await waitFor(() => {
+      expect(screen.getByText(/today.?s collection/i)).toBeInTheDocument();
+    });
+  });
+
+  it('staff sees rows but NOT the analytics hero strip (payments.viewTotals denied)', async () => {
+    mocks.useAuth.mockReturnValue(authedAs('staff'));
+    mocks.listPayments.mockResolvedValue({ ok: true, data: [makePayment()] });
+    renderPage();
+    // Wait for the row body to render so we know the page actually loaded.
+    await waitFor(() => {
+      expect(screen.getByText(/asha patel/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/today.?s collection/i)).not.toBeInTheDocument();
   });
 });

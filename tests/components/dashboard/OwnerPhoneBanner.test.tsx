@@ -15,6 +15,7 @@ function gymRow(overrides: Partial<Gym> = {}): Gym {
     country: 'IN',
     currency: 'INR',
     created_at: '2026-01-01T00:00:00Z',
+    ...overrides,
   } as Gym;
 }
 

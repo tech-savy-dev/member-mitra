@@ -21,6 +21,7 @@
 // can use the same query with a date filter later (step 9.4).
 
 import { supabase } from './supabase';
+import { safe, type CanonicalError } from './safeFetch';
 import type { PaymentWithRefs } from '../types/models';
 
 export type PaymentsListErrorCode = 'network' | 'forbidden' | 'unknown';
@@ -35,41 +36,43 @@ function err(code: PaymentsListErrorCode, message: string): PaymentsListError {
   return { code, message };
 }
 
-function mapPostgresError(code: string | undefined, message: string | undefined): PaymentsListError {
-  const m = (message ?? '').toLowerCase();
-  if (code === '42501' || m.includes('row-level security')) {
-    return err('forbidden', "You can't read payments for this gym.");
+// Read-only path: only forbidden / network / unknown surface to the UI. All
+// other canonical codes from safeFetch fall through to unknown with the raw
+// supabase message preserved (matches the pre-12.3b behavior).
+function toPaymentsListError(c: CanonicalError): PaymentsListError {
+  switch (c.code) {
+    case 'forbidden':
+      return err('forbidden', "You can't read payments for this gym.");
+    case 'network':
+      return err('network', c.message);
+    case 'not_found':
+    case 'unique_violation':
+    case 'check_violation':
+    case 'unknown':
+      return err('unknown', c.message || 'Could not load payments.');
   }
-  return err('unknown', message ?? 'Could not load payments.');
 }
 
 export async function listPayments(): Promise<PaymentsListResult<PaymentWithRefs[]>> {
-  try {
-    const { data, error } = await supabase
+  // Relationship select: `members:member_id ( name )` and
+  // `plans:plan_id ( name )`. plan_id is nullable (ON DELETE SET NULL
+  // from migration 0009), so plans relationship may be null -- the
+  // page renders "—" in that case.
+  const r = await safe<unknown[]>(() =>
+    supabase
       .from('payments')
       .select(
-        // Relationship select: `members:member_id ( name )` and
-        // `plans:plan_id ( name )`. plan_id is nullable (ON DELETE SET NULL
-        // from migration 0009), so plans relationship may be null -- the
-        // page renders "—" in that case.
         `id, gym_id, member_id, plan_id, amount_paise, currency, status,
          method, provider, provider_link_id, provider_payment_id, short_url,
          reference_id, expires_at, paid_on, created_at, updated_at,
          members:member_id ( name ),
          plans:plan_id ( name )`,
       )
-      .order('created_at', { ascending: false });
-    if (error) {
-      return { ok: false, error: mapPostgresError(error.code, error.message) };
-    }
-    // supabase-js returns the nested relationship as `{ col: value } | null`
-    // because we used a singular relationship name in the select. Cast to the
-    // domain type via unknown to avoid the dual-shape supabase-js generic.
-    return { ok: true, data: (data ?? []) as unknown as PaymentWithRefs[] };
-  } catch (e) {
-    return {
-      ok: false,
-      error: err('network', e instanceof Error ? e.message : 'Network request failed.'),
-    };
-  }
+      .order('created_at', { ascending: false }),
+  );
+  if (!r.ok) return { ok: false, error: toPaymentsListError(r.error) };
+  // supabase-js returns the nested relationship as `{ col: value } | null`
+  // because we used a singular relationship name in the select. Cast to the
+  // domain type via unknown to avoid the dual-shape supabase-js generic.
+  return { ok: true, data: (r.data ?? []) as unknown as PaymentWithRefs[] };
 }

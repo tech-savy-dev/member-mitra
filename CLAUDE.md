@@ -324,8 +324,147 @@ If you find yourself reaching for a new color, font, radius, or layout: STOP, re
 11. PWA setup (manifest, service worker, install prompt)
 12. Polish, mobile testing, error handling
 13. Multi-gym signup flow for onboarding new clients
+14. Role-based access (V1): fixed `owner / manager / staff` roles backed by a permission-key abstraction. Every UI gate MUST call `useHasPermission(key)` and every RLS policy MUST call a `has_permission(uid, key)` Postgres helper — NEVER hardcode `role === 'owner'` anywhere. The permission keys and the role→keys map live in `src/lib/permissions.ts` (and a mirrored SQL function). This is non-negotiable: it preserves the V1.1 upgrade path (DB-backed configurable roles) without rewriting every call site. See §14 for the full architecture rules and the role permission matrix.
+15. Polish + launch prep: marketing landing page at `/`, final mobile QA at 375 px, error-surface sweeps, Lighthouse pass on the production build.
 
 **Do not jump ahead. Each step must hit Definition of Done before moving on.**
+
+---
+
+## 14. Role-Based Access Control (V1 — Fixed Roles with Permission Abstraction)
+
+V1 ships three fixed roles per gym: **owner / manager / staff**. The role
+list is hard-coded for V1 but the *enforcement plumbing* is permission-key
+based so V1.1 can swap in fully configurable roles (§15) without touching a
+single call site.
+
+### 14.1 The Roles (mental model)
+
+- **owner** — the boss. Full access to everything (members, plans,
+  payments, settings, invites, financials).
+- **manager** — trusted operations right-hand (senior trainer, business
+  partner). Runs the gym day-to-day but **never touches money**: no
+  payments page, no payment collection, no revenue analytics. Can edit
+  plans (incl. prices — prices are setup config, not payment records).
+- **staff** — front-desk cashier (friend / relative covering the desk).
+  Handles member walk-ins and collects payments, but **can't change
+  pricing, see aggregate revenue, edit gym settings, or invite users**.
+  Can view individual payment rows (for receipt lookup) but never roll
+  them up into a P&L.
+
+### 14.2 Permission Architecture (NON-NEGOTIABLE)
+
+1. **Permission keys are the contract.** Every gateable surface is named
+   by a permission key like `payments.viewTotals`,
+   `members.delete`, `settings.editGym`. Keys live in a single registry
+   at `src/lib/permissions.ts` exported as `PERMISSIONS`.
+2. **Role → keys map lives next to the registry.** A `ROLE_PERMS:
+   Record<Role, ReadonlyArray<PermissionKey>>` constant holds the three
+   role assignments per §14.4 below. **This is the only place that knows
+   about specific roles.**
+3. **UI gates use `useHasPermission(key)` ONLY.** Never write
+   `if (role === 'owner')` or `if (role !== 'staff')` anywhere in a
+   component, page, or hook. The lint rule for this is enforced by code
+   review (and ideally an eslint custom rule in a later sub-step).
+4. **RLS policies use a Postgres `has_permission(uid uuid, key text)`
+   function.** Every owner-only / manager-only write policy reads from
+   this function, not from `profiles.role` directly. The function does
+   the same lookup the frontend does, in SQL.
+5. **Server-side enforcement is the source of truth.** UI gating is for
+   UX; RLS is for security. Removing a UI gate must never grant access
+   the RLS policy denies.
+
+### 14.3 What `profiles.role` actually is
+
+A single column with a CHECK constraint: `role IN ('owner', 'manager',
+'staff')`. Each profile has exactly one role. Owner is the gym creator;
+manager + staff are invited through the Settings → Invite flow
+(owner-only). Per-gym, there must be at least one owner at all times —
+the last owner cannot be demoted or removed.
+
+### 14.4 V1 Permission Matrix
+
+UI gates and RLS policies MUST check by permission key, not by role
+string. Adding a new gateable surface = add a key to `PERMISSIONS`,
+assign it in `ROLE_PERMS`, and update this table in the same PR.
+
+| Permission key | owner | manager | staff |
+|---|---|---|---|
+| `dashboard.viewMemberStats` | ✓ | ✓ | ✓ |
+| `dashboard.viewExpiring` | ✓ | ✓ | ✓ |
+| `dashboard.viewRevenue` | ✓ | ✗ | ✗ |
+| `dashboard.viewPaymentMix` | ✓ | ✗ | ✗ |
+| `members.view` | ✓ | ✓ | ✓ |
+| `members.create` | ✓ | ✓ | ✓ |
+| `members.edit` | ✓ | ✓ | ✓ |
+| `members.delete` | ✓ | ✓ | ✗ |
+| `members.bulkImport` | ✓ | ✓ | ✗ |
+| `plans.view` | ✓ | ✓ | ✓ |
+| `plans.edit` | ✓ | ✓ | ✗ |
+| `payments.viewRows` | ✓ | ✗ | ✓ |
+| `payments.viewTotals` | ✓ | ✗ | ✗ |
+| `payments.collectCash` | ✓ | ✗ | ✓ |
+| `payments.sendLink` | ✓ | ✗ | ✓ |
+| `reminders.view` | ✓ | ✓ | ✓ |
+| `settings.editGym` | ✓ | ✗ | ✗ |
+| `settings.inviteUsers` | ✓ | ✗ | ✗ |
+
+### 14.5 Testing Discipline for RBAC
+
+Per §5, every gated surface needs at least these tests:
+
+1. **Happy path per role.** Owner sees and can act; manager / staff see
+   the gated state (hidden, disabled, or read-only depending on the
+   spec).
+2. **RLS round-trip.** A staff user POSTing a `plans.update` row must
+   get a 403 from Supabase, not just a frontend block. Write a SQL test
+   asserting the policy denies it.
+3. **Demotion safety.** Removing the last owner of a gym must fail at
+   the DB level (CHECK / trigger).
+4. **Cross-tenant + cross-role.** Staff in Gym A cannot read or write
+   Gym B's data, even if Gym B has a staff user with the same key.
+   (Combines §3.1 with §14.)
+
+### 14.6 What NOT to Build in V1
+
+Per the hybrid-RBAC decision, the following are explicitly OUT of V1
+scope and deferred to §15:
+
+- Custom role creation / deletion / renaming.
+- Per-permission checkbox grid UI (transfer-list).
+- Multiple roles per user.
+- Role hierarchies or inheritance.
+- DB-backed `roles` / `permissions` / `role_permissions` tables.
+
+If a feature ticket asks for any of these, STOP and confirm with the
+user before building — it's a V1.1 promotion, not a V1 sub-step.
+
+---
+
+## 15. V1.1 — Post-Launch Roadmap (NOT in V1)
+
+Items deferred until V1 has shipped and real users have validated the
+fixed-role assumption. Listed here so future agents don't accidentally
+roll them into a V1 sub-step.
+
+- **Configurable RBAC.** Replace the hard-coded `ROLE_PERMS` map (§14.2)
+  with four new tables: `roles (gym_id, name)`, `permissions (key)`,
+  `role_permissions (role_id, permission_key)`, `user_roles (user_id,
+  role_id)`. Add a role management screen with a transfer-list UI
+  (all permissions on the left, assigned permissions on the right).
+  **Zero call-site changes required** if §14 was built correctly —
+  `useHasPermission` and `has_permission()` swap their source of truth
+  from the in-memory map to a DB read. Migration sub-steps will live
+  in a future build-order extension.
+- **Hindi UI translations** (CLAUDE.md §1 keeps V1 English-only).
+- **Workout / diet / trainer modules** (CLAUDE.md §1 explicitly excludes
+  these from V1; rethink only after V1 traction).
+- **Native mobile apps** (CLAUDE.md §1 — PWA-only for V1).
+- **Hardware integrations** (biometric, RFID — CLAUDE.md §1).
+- **Multi-role per user** (e.g. a user who is `manager` in Gym A and
+  `staff` in Gym B). The current `profiles.role` column assumes one
+  user maps to one gym; multi-gym staff would need `user_roles` to
+  carry `gym_id` too. Punt until a real customer asks.
 
 ---
 

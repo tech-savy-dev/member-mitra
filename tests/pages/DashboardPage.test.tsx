@@ -85,6 +85,7 @@ function authenticated(): AuthState {
       id: 'g1',
       name: 'Iron Temple',
       owner_email: 'a@b',
+      owner_phone: '+919820014523',
       plan_type: 'free',
       country: 'IN',
       currency: 'INR',
@@ -173,6 +174,28 @@ describe('DashboardPage', () => {
     // listMembers must not be called when unauthenticated.
     expect(mocks.listMembers).not.toHaveBeenCalled();
   });
+
+  it('hides the owner-phone banner when the gym has a real owner_phone', async () => {
+    mocks.useAuth.mockReturnValue(authenticated());
+    renderDashboard();
+    await awaitActiveCount('0');
+    expect(screen.queryByText(/daily summary is paused/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the owner-phone banner when the gym still carries the placeholder', async () => {
+    const muted = authenticated();
+    if (muted.status === 'authenticated') {
+      muted.gym = { ...muted.gym, owner_phone: '+910000000000' };
+    }
+    mocks.useAuth.mockReturnValue(muted);
+    renderDashboard();
+    await awaitActiveCount('0');
+    expect(screen.getByText(/daily summary is paused/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /add phone number/i })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
+  });
 });
 
 describe('DashboardPage — Active members KPI', () => {
@@ -205,17 +228,49 @@ describe('DashboardPage — Active members KPI', () => {
     await awaitActiveCount('3');
   });
 
-  it('shows em-dash when listMembers fails', async () => {
+  it('renders the PageError surface (title + lib message + retry CTA) when listMembers fails', async () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listMembers.mockResolvedValue({
       ok: false,
-      error: { code: 'network', message: 'Network down.' },
+      error: { code: 'network', message: 'Could not reach the server.' },
     });
     renderDashboard();
+    // Step 12.3c: dashboard now surfaces a visible PageError instead of
+    // silently rendering em-dash glyphs in KPI tiles. The error message
+    // comes from the failed fetch's lib (mocked here).
     await waitFor(() => {
-      // Both KPI tiles share the same error state.
-      expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+      expect(
+        screen.getByRole('heading', { name: /couldn't load dashboard/i }),
+      ).toBeInTheDocument();
     });
+    expect(screen.getByText(/could not reach the server/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+    // KPI tile labels are hidden in the error state -- the body is replaced
+    // by the PageError card.
+    expect(screen.queryByText('Active members')).not.toBeInTheDocument();
+  });
+
+  it('refetches when the retry button is clicked', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    mocks.useAuth.mockReturnValue(authenticated());
+    // First call fails, second call succeeds.
+    mocks.listMembers
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'network', message: 'Could not reach the server.' },
+      })
+      .mockResolvedValueOnce({ ok: true, data: [] });
+    renderDashboard();
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: /couldn't load dashboard/i }),
+      ).toBeInTheDocument();
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(screen.getByRole('button', { name: /try again/i }));
+    // Tiles return after the successful retry.
+    await awaitActiveCount('0');
+    expect(mocks.listMembers).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -294,16 +349,71 @@ describe('DashboardPage — Analytics charts', () => {
     expect(screen.getAllByText(/loading chart…/i).length).toBeGreaterThan(0);
   });
 
-  it('shows a chart error copy when listMembers fails', async () => {
+  it('hides the analytics section when listMembers fails (PageError takes over)', async () => {
     mocks.useAuth.mockReturnValue(authenticated());
     mocks.listMembers.mockResolvedValue({
       ok: false,
-      error: { code: 'network', message: 'Network down.' },
+      error: { code: 'network', message: 'Could not reach the server.' },
     });
     renderDashboard();
+    // Step 12.3c: the dashboard body collapses to PageError on fetch failure,
+    // so the chart cards (and their internal "Could not load chart data."
+    // placeholder) no longer render at all. The PageError surface owns the
+    // error UX from this point on.
     await waitFor(() => {
-      // Same as above: both chart cards now share the error placeholder.
-      expect(screen.getAllByText(/could not load chart data/i).length).toBeGreaterThan(0);
+      expect(
+        screen.getByRole('heading', { name: /couldn't load dashboard/i }),
+      ).toBeInTheDocument();
     });
+    expect(screen.queryByRole('heading', { name: /member growth/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not load chart data/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('DashboardPage — RBAC §14.4', () => {
+  function authenticatedAs(role: string): AuthState {
+    const base = authenticated() as Extract<AuthState, { status: 'authenticated' }>;
+    return { ...base, profile: { ...base.profile, role } };
+  }
+
+  it('manager sees member KPIs but NOT money KPIs (no Monthly revenue, no Pending payments)', async () => {
+    mocks.useAuth.mockReturnValue(authenticatedAs('manager'));
+    renderDashboard();
+    await awaitActiveCount('0');
+    expect(screen.getByText('Active members')).toBeInTheDocument();
+    expect(screen.getByText('Expiring this week')).toBeInTheDocument();
+    expect(screen.queryByText('Monthly revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Pending payments')).not.toBeInTheDocument();
+  });
+
+  it('staff sees member KPIs but NOT money KPIs', async () => {
+    mocks.useAuth.mockReturnValue(authenticatedAs('staff'));
+    renderDashboard();
+    await awaitActiveCount('0');
+    expect(screen.getByText('Active members')).toBeInTheDocument();
+    expect(screen.queryByText('Monthly revenue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Pending payments')).not.toBeInTheDocument();
+  });
+
+  it('manager + staff lose the Payment methods pie card', async () => {
+    for (const role of ['manager', 'staff'] as const) {
+      mocks.useAuth.mockReturnValue(authenticatedAs(role));
+      const { unmount } = renderDashboard();
+      // Member growth is universal -- everyone sees it.
+      await screen.findByRole('heading', { name: /member growth/i });
+      expect(screen.queryByRole('heading', { name: /payment methods/i })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('owner still sees Monthly revenue + Pending payments + the Payment methods pie', async () => {
+    mocks.useAuth.mockReturnValue(authenticatedAs('owner'));
+    renderDashboard();
+    await awaitActiveCount('0');
+    expect(screen.getByText('Monthly revenue')).toBeInTheDocument();
+    expect(screen.getByText('Pending payments')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /payment methods/i }),
+    ).toBeInTheDocument();
   });
 });

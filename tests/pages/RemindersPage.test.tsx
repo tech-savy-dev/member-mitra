@@ -30,6 +30,7 @@ function authenticated(): AuthState {
       id: 'g1',
       name: 'Iron Temple',
       owner_email: 'a@b',
+      owner_phone: '+919820014523',
       plan_type: 'free',
       country: 'IN',
       currency: 'INR',

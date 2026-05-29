@@ -18,7 +18,10 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         ref={ref}
         aria-invalid={error || undefined}
         className={cn(
-          'block w-full appearance-none rounded-lg border bg-white py-0 pl-3.5 pr-10 h-10 text-sm text-neutral-950 shadow-xs transition-shadow duration-150 ease-standard focus-visible:outline-none focus-visible:ring-4 disabled:opacity-60 disabled:cursor-not-allowed dark:bg-neutral-900 dark:text-neutral-50',
+          // Mobile floor (CLAUDE.md §9): 44 px on <lg, 40 px on lg+ -- the
+          // native picker on iOS/Android wheels into the thumb zone, so the
+          // tap target must match Input's `md` size.
+          'block w-full appearance-none rounded-lg border bg-white py-0 pl-3.5 pr-10 h-11 lg:h-10 text-sm text-neutral-950 shadow-xs transition-shadow duration-150 ease-standard focus-visible:outline-none focus-visible:ring-4 disabled:opacity-60 disabled:cursor-not-allowed dark:bg-neutral-900 dark:text-neutral-50',
           error
             ? 'border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/15'
             : 'border-stone-200 focus-visible:border-indigo-500 focus-visible:ring-indigo-500/15 dark:border-neutral-800 dark:focus-visible:border-indigo-400 dark:focus-visible:ring-indigo-400/20',

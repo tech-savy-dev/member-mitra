@@ -18,11 +18,15 @@ const buttonVariants = cva(
         destructive:
           'bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800 focus-visible:ring-rose-500/30 shadow-sm dark:bg-rose-500 dark:hover:bg-rose-400',
       },
+      // Mobile floor (CLAUDE.md §9): all interactive buttons hit 44 × 44 px
+      // below the `lg` breakpoint (Tailwind ≥1024 px, matching the AppShell
+      // desktop boundary). `md` + `icon` bump on mobile; `sm` stays compact
+      // for in-content secondary actions where 32 px is the documented size.
       size: {
         sm: 'h-8 px-3 text-xs',
-        md: 'h-10 px-4 text-sm',
+        md: 'h-11 px-4 text-sm lg:h-10',
         lg: 'h-12 px-5 text-sm',
-        icon: 'h-9 w-9 p-0',
+        icon: 'h-11 w-11 p-0 lg:h-9 lg:w-9',
       },
     },
     defaultVariants: { variant: 'primary', size: 'md' },

@@ -41,6 +41,7 @@ import MemberDeleteDialog from '../components/members/MemberDeleteDialog';
 import MemberFormDialog from '../components/members/MemberFormDialog';
 import SendPaymentLinkDialog from '../components/members/SendPaymentLinkDialog';
 import PageEmptyState from '../components/layout/PageEmptyState';
+import PageError from '../components/layout/PageError';
 import PageHeader from '../components/layout/PageHeader';
 import PageShell from '../components/layout/PageShell';
 import StatCard from '../components/StatCard';
@@ -63,6 +64,8 @@ import {
   type FilterOption,
 } from '../components/ui';
 import { useAuth } from '../hooks/useAuth';
+import { useHasPermission } from '../hooks/useHasPermission';
+import { PERMISSIONS } from '../lib/permissions';
 import { cn } from '../lib/cn';
 import { bulkInsertMembers, listMembers } from '../lib/members';
 import { listPlans } from '../lib/plans';
@@ -256,6 +259,13 @@ function planLabel(member: Member, plansById: Map<string, Plan>): string {
 
 export default function MembersPage() {
   const auth = useAuth();
+  // CLAUDE.md §14.4 row-action gating. Staff loses Bulk import + Delete;
+  // manager keeps both. Payments actions (Send link, Record cash) are owner
+  // + staff only -- manager never touches money.
+  const canBulkImport = useHasPermission(PERMISSIONS.MembersBulkImport);
+  const canDeleteMember = useHasPermission(PERMISSIONS.MembersDelete);
+  const canSendPaymentLink = useHasPermission(PERMISSIONS.PaymentsSendLink);
+  const canCollectCash = useHasPermission(PERMISSIONS.PaymentsCollectCash);
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [createOpen, setCreateOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
@@ -405,10 +415,12 @@ export default function MembersPage() {
         description="Track and manage your gym's members."
         actions={
           <>
-            <Button variant="secondary" onClick={() => setBulkImportOpen(true)}>
-              <Upload className="h-4 w-4" aria-hidden="true" />
-              Bulk import
-            </Button>
+            {canBulkImport && (
+              <Button variant="secondary" onClick={() => setBulkImportOpen(true)}>
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                Bulk import
+              </Button>
+            )}
             <Button onClick={() => setCreateOpen(true)}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               Add member
@@ -481,7 +493,9 @@ export default function MembersPage() {
     <PageShell header={header}>
       <Card className="overflow-hidden p-0">
         {state.kind === 'loading' && <LoadingState />}
-        {state.kind === 'error' && <ErrorState message={state.message} onRetry={load} />}
+        {state.kind === 'error' && (
+          <PageError title="Couldn't load members" message={state.message} onRetry={load} />
+        )}
         {state.kind === 'loaded' && state.members.length === 0 && (
           <div className="p-6">
             <PageEmptyState
@@ -528,6 +542,9 @@ export default function MembersPage() {
                   plansById={plansById}
                   todayYMD={today}
                   hasResolvablePlan={hasPlan}
+                  canDelete={canDeleteMember}
+                  canSendPaymentLink={canSendPaymentLink}
+                  canCollectCash={canCollectCash}
                   onEdit={setEditing}
                   onDelete={setDeleting}
                   onSendPaymentLink={(member) => {
@@ -620,6 +637,9 @@ function MemberRow({
   plansById,
   todayYMD,
   hasResolvablePlan,
+  canDelete,
+  canSendPaymentLink,
+  canCollectCash,
   onEdit,
   onDelete,
   onSendPaymentLink,
@@ -629,6 +649,9 @@ function MemberRow({
   plansById: Map<string, Plan>;
   todayYMD: string;
   hasResolvablePlan: boolean;
+  canDelete: boolean;
+  canSendPaymentLink: boolean;
+  canCollectCash: boolean;
   onEdit: (member: Member) => void;
   onDelete: (member: Member) => void;
   onSendPaymentLink: (member: Member) => void;
@@ -697,6 +720,9 @@ function MemberRow({
         <RowActions
           member={member}
           hasResolvablePlan={hasResolvablePlan}
+          canDelete={canDelete}
+          canSendPaymentLink={canSendPaymentLink}
+          canCollectCash={canCollectCash}
           onEdit={onEdit}
           onDelete={onDelete}
           onSendPaymentLink={onSendPaymentLink}
@@ -720,6 +746,9 @@ function MemberRow({
 function RowActions({
   member,
   hasResolvablePlan,
+  canDelete,
+  canSendPaymentLink,
+  canCollectCash,
   onEdit,
   onDelete,
   onSendPaymentLink,
@@ -727,12 +756,21 @@ function RowActions({
 }: {
   member: Member;
   hasResolvablePlan: boolean;
+  canDelete: boolean;
+  canSendPaymentLink: boolean;
+  canCollectCash: boolean;
   onEdit: (member: Member) => void;
   onDelete: (member: Member) => void;
   onSendPaymentLink: (member: Member) => void;
   onRecordCashPayment: (member: Member) => void;
 }) {
   const canPay = hasResolvablePlan;
+  // The Delete + Cash + Send-link items vanish entirely (rather than
+  // appearing disabled) when the role lacks the permission -- this
+  // matches CLAUDE.md §14 spirit "hidden, disabled, or read-only
+  // depending on the spec" and avoids leaking the existence of
+  // owner-only actions to staff. The separator above Delete is dropped
+  // when Delete is hidden so the dropdown isn't dangling a divider.
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -745,29 +783,37 @@ function RowActions({
           <Pencil className="h-4 w-4" aria-hidden="true" />
           Edit
         </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={!canPay}
-          onSelect={() => {
-            if (canPay) onSendPaymentLink(member);
-          }}
-        >
-          <Send className="h-4 w-4" aria-hidden="true" />
-          Send payment link
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={!canPay}
-          onSelect={() => {
-            if (canPay) onRecordCashPayment(member);
-          }}
-        >
-          <BanknoteArrowUp className="h-4 w-4" aria-hidden="true" />
-          Record cash payment
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem destructive onSelect={() => onDelete(member)}>
-          <Trash2 className="h-4 w-4" aria-hidden="true" />
-          Delete
-        </DropdownMenuItem>
+        {canSendPaymentLink && (
+          <DropdownMenuItem
+            disabled={!canPay}
+            onSelect={() => {
+              if (canPay) onSendPaymentLink(member);
+            }}
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+            Send payment link
+          </DropdownMenuItem>
+        )}
+        {canCollectCash && (
+          <DropdownMenuItem
+            disabled={!canPay}
+            onSelect={() => {
+              if (canPay) onRecordCashPayment(member);
+            }}
+          >
+            <BanknoteArrowUp className="h-4 w-4" aria-hidden="true" />
+            Record cash payment
+          </DropdownMenuItem>
+        )}
+        {canDelete && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem destructive onSelect={() => onDelete(member)}>
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+              Delete
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -793,18 +839,3 @@ function LoadingState() {
   );
 }
 
-function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div className="px-6 py-12 text-center" role="alert">
-      <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-50">
-        Couldn't load members
-      </h2>
-      <p className="mx-auto mt-1 max-w-sm text-sm text-neutral-600 dark:text-neutral-400">
-        {message}
-      </p>
-      <Button variant="secondary" className="mt-4" onClick={onRetry}>
-        Try again
-      </Button>
-    </div>
-  );
-}

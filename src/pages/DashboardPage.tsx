@@ -2,15 +2,18 @@
 // renders only the page-specific content.
 
 import { Activity, AlertCircle, Clock, IndianRupee, Users } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import OwnerPhoneBanner from '../components/dashboard/OwnerPhoneBanner';
 import PageEmptyState from '../components/layout/PageEmptyState';
+import PageError from '../components/layout/PageError';
 import PageHeader from '../components/layout/PageHeader';
 import PageShell from '../components/layout/PageShell';
 import StatCard from '../components/StatCard';
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui';
 import { useAuth } from '../hooks/useAuth';
+import { useHasPermission } from '../hooks/useHasPermission';
+import { PERMISSIONS } from '../lib/permissions';
 import { listMembers } from '../lib/members';
 import {
   getDashboardAggregates,
@@ -49,43 +52,52 @@ type DashboardState =
       growth: MonthBucket[];
       aggregates: DashboardAggregates;
     }
-  | { kind: 'error' };
+  | { kind: 'error'; message: string };
 
 export default function DashboardPage() {
   const auth = useAuth();
+  // Per CLAUDE.md §14.4: manager + staff never see aggregate revenue,
+  // pending totals (also a money aggregate), or the payment-method pie.
+  // The KPI strip + analytics section both check these keys so the page
+  // degrades gracefully for non-owner roles without losing the universal
+  // surfaces (active members, expiring-this-week, member growth).
+  const canSeeRevenue = useHasPermission(PERMISSIONS.DashboardViewRevenue);
+  const canSeePaymentMix = useHasPermission(PERMISSIONS.DashboardViewPaymentMix);
   const [state, setState] = useState<DashboardState>({ kind: 'loading' });
   const currencyCode = auth.status === 'authenticated' ? auth.gym.currency ?? 'INR' : 'INR';
 
+  const load = useCallback(async () => {
+    setState({ kind: 'loading' });
+    const today = todayIN();
+    const [membersResult, aggregatesResult] = await Promise.all([
+      listMembers(),
+      getDashboardAggregates({
+        monthStartYMD: monthStartYMD(today),
+        todayYMD: today,
+      }),
+    ]);
+    if (!membersResult.ok) {
+      setState({ kind: 'error', message: membersResult.error.message });
+      return;
+    }
+    if (!aggregatesResult.ok) {
+      setState({ kind: 'error', message: aggregatesResult.error.message });
+      return;
+    }
+    const kpis = deriveKpis(membersResult.data, today, EXPIRING_SOON_DAYS);
+    const growth = monthlyMemberGrowth(membersResult.data, today);
+    setState({
+      kind: 'ready',
+      kpis,
+      growth,
+      aggregates: aggregatesResult.data,
+    });
+  }, []);
+
   useEffect(() => {
     if (auth.status !== 'authenticated') return;
-    let cancelled = false;
-    void (async () => {
-      const today = todayIN();
-      const [membersResult, aggregatesResult] = await Promise.all([
-        listMembers(),
-        getDashboardAggregates({
-          monthStartYMD: monthStartYMD(today),
-          todayYMD: today,
-        }),
-      ]);
-      if (cancelled) return;
-      if (!membersResult.ok || !aggregatesResult.ok) {
-        setState({ kind: 'error' });
-        return;
-      }
-      const kpis = deriveKpis(membersResult.data, today, EXPIRING_SOON_DAYS);
-      const growth = monthlyMemberGrowth(membersResult.data, today);
-      setState({
-        kind: 'ready',
-        kpis,
-        growth,
-        aggregates: aggregatesResult.data,
-      });
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+    void load();
+  }, [auth.status, load]);
 
   if (auth.status !== 'authenticated') return null;
 
@@ -134,19 +146,39 @@ export default function DashboardPage() {
   return (
     <PageShell header={header}>
       <OwnerPhoneBanner gym={auth.gym} />
-      <section
-        className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
-        aria-label="At a glance"
-      >
-        <StatCard label="Active members" value={activeValue} icon={Users} tone="primary" />
-        <StatCard label="Expiring this week" value={expiringValue} icon={Clock} tone="warning" />
-        <StatCard label="Monthly revenue" value={monthlyRevenueValue} icon={IndianRupee} tone="success" />
-        <StatCard label="Pending payments" value={pendingValue} icon={AlertCircle} tone="danger" />
-      </section>
+      {state.kind === 'error' ? (
+        <Card className="mb-8">
+          <PageError
+            title="Couldn't load dashboard"
+            message={state.message}
+            onRetry={() => void load()}
+          />
+        </Card>
+      ) : (
+        <>
+          <section
+            className={
+              canSeeRevenue
+                ? 'mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4'
+                : 'mb-8 grid gap-4 sm:grid-cols-2'
+            }
+            aria-label="At a glance"
+          >
+            <StatCard label="Active members" value={activeValue} icon={Users} tone="primary" />
+            <StatCard label="Expiring this week" value={expiringValue} icon={Clock} tone="warning" />
+            {canSeeRevenue && (
+              <>
+                <StatCard label="Monthly revenue" value={monthlyRevenueValue} icon={IndianRupee} tone="success" />
+                <StatCard label="Pending payments" value={pendingValue} icon={AlertCircle} tone="danger" />
+              </>
+            )}
+          </section>
 
-      <Suspense fallback={<AnalyticsFallback />}>
-        <DashboardAnalytics {...analyticsProps} />
-      </Suspense>
+          <Suspense fallback={<AnalyticsFallback showPaymentMix={canSeePaymentMix} />}>
+            <DashboardAnalytics {...analyticsProps} showPaymentMix={canSeePaymentMix} />
+          </Suspense>
+        </>
+      )}
 
       <Card>
         <CardHeader>
@@ -173,21 +205,28 @@ export default function DashboardPage() {
 }
 
 // Skeleton-shaped fallback that matches the analytics row footprint so the
-// dashboard doesn't visibly reflow when the lazy chunk arrives.
-function AnalyticsFallback() {
+// dashboard doesn't visibly reflow when the lazy chunk arrives. Mirrors the
+// payment-mix gating so non-owners see a single full-width placeholder
+// rather than an empty second column flashing during the lazy import.
+function AnalyticsFallback({ showPaymentMix }: { showPaymentMix: boolean }) {
   return (
     <section
-      className="mb-8 grid gap-4 lg:grid-cols-3"
+      className={showPaymentMix ? 'mb-8 grid gap-4 lg:grid-cols-3' : 'mb-8'}
       aria-label="Analytics loading"
     >
       <div
-        className="lg:col-span-2 h-80 rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900"
+        className={
+          (showPaymentMix ? 'lg:col-span-2 ' : '') +
+          'h-80 rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900'
+        }
         aria-hidden="true"
       />
-      <div
-        className="h-80 rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900"
-        aria-hidden="true"
-      />
+      {showPaymentMix && (
+        <div
+          className="h-80 rounded-xl border border-stone-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900"
+          aria-hidden="true"
+        />
+      )}
     </section>
   );
 }

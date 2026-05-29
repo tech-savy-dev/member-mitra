@@ -11,6 +11,7 @@
 // happened" -- most recent first matches the dashboard / activity-feed UX.
 
 import { supabase } from './supabase';
+import { safe, type CanonicalError } from './safeFetch';
 import type { MessageLogWithRefs } from '../types/models';
 
 export type MessageLogListErrorCode = 'network' | 'forbidden' | 'unknown';
@@ -25,39 +26,37 @@ function err(code: MessageLogListErrorCode, message: string): MessageLogListErro
   return { code, message };
 }
 
-function mapPostgresError(code: string | undefined, message: string | undefined): MessageLogListError {
-  const m = (message ?? '').toLowerCase();
-  if (code === '42501' || m.includes('row-level security')) {
-    return err('forbidden', "You can't read message log entries for this gym.");
+function toMessageLogListError(c: CanonicalError): MessageLogListError {
+  switch (c.code) {
+    case 'forbidden':
+      return err('forbidden', "You can't read message log entries for this gym.");
+    case 'network':
+      return err('network', c.message);
+    case 'not_found':
+    case 'unique_violation':
+    case 'check_violation':
+    case 'unknown':
+      return err('unknown', c.message || 'Could not load reminders.');
   }
-  return err('unknown', message ?? 'Could not load reminders.');
 }
 
 export async function listMessageLog(): Promise<MessageLogListResult<MessageLogWithRefs[]>> {
-  try {
-    const { data, error } = await supabase
+  // member_id is NOT NULL on message_log (migration 0007), so the singular
+  // relationship select returns a populated `members` shape unless the member
+  // was deleted between log-write and read. CASCADE on members.delete clears
+  // message_log rows along with payments, so in practice `members` is always
+  // present -- but we still type it as nullable to mirror PaymentWithRefs.
+  const r = await safe<unknown[]>(() =>
+    supabase
       .from('message_log')
       .select(
-        // member_id is NOT NULL on message_log (migration 0007), so the
-        // singular relationship select returns a populated `members` shape
-        // unless the member was deleted between log-write and read.
-        // CASCADE on members.delete clears message_log rows along with
-        // payments, so in practice `members` is always present -- but we
-        // still type it as nullable to mirror PaymentWithRefs.
         `id, gym_id, member_id, type, status, sent_at, sent_on,
          provider_message_id, error, created_at,
          members:member_id ( name )`,
       )
       .order('sent_at', { ascending: false })
-      .limit(200);
-    if (error) {
-      return { ok: false, error: mapPostgresError(error.code, error.message) };
-    }
-    return { ok: true, data: (data ?? []) as unknown as MessageLogWithRefs[] };
-  } catch (e) {
-    return {
-      ok: false,
-      error: err('network', e instanceof Error ? e.message : 'Network request failed.'),
-    };
-  }
+      .limit(200),
+  );
+  if (!r.ok) return { ok: false, error: toMessageLogListError(r.error) };
+  return { ok: true, data: (r.data ?? []) as unknown as MessageLogWithRefs[] };
 }

@@ -14,11 +14,11 @@
 // A card-per-plan layout is closer to how a price book reads on a menu,
 // which matches the actual user task.
 
-import { CalendarRange, CreditCard, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
+import { CalendarRange, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import PlanDeleteDialog from '../components/plans/PlanDeleteDialog';
 import PlanFormDialog from '../components/plans/PlanFormDialog';
-import PageEmptyState from '../components/layout/PageEmptyState';
+import PageError from '../components/layout/PageError';
 import PageHeader from '../components/layout/PageHeader';
 import PageShell from '../components/layout/PageShell';
 import {
@@ -34,10 +34,13 @@ import {
   SearchInput,
   Skeleton,
   SortMenu,
+  useToast,
   type FilterOption,
 } from '../components/ui';
 import { useAuth } from '../hooks/useAuth';
-import { listPlans } from '../lib/plans';
+import { useHasPermission } from '../hooks/useHasPermission';
+import { PERMISSIONS } from '../lib/permissions';
+import { STARTER_PLANS, createStarterPlans, listPlans } from '../lib/plans';
 import type { Plan } from '../types/models';
 import { formatDateIN } from '../utils/date';
 import { formatCurrency } from '../utils/formatters';
@@ -114,12 +117,19 @@ function formatDurationDetail(days: number): string {
 
 export default function PlansPage() {
   const auth = useAuth();
+  const { toast } = useToast();
+  // CLAUDE.md §14.4: only owner + manager can mutate plans. Staff sees a
+  // read-only catalog -- no header CTA, no row kebab menu, no empty-state
+  // CTA card. They can still browse the list because plans.view is granted
+  // (they need to know which plan to assign a member to / quote a price).
+  const canEdit = useHasPermission(PERMISSIONS.PlansEdit);
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<Plan | null>(null);
   const [deleting, setDeleting] = useState<Plan | null>(null);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortKey>('recent');
+  const [seeding, setSeeding] = useState(false);
 
   const load = useCallback(async () => {
     setState({ kind: 'loading' });
@@ -163,7 +173,34 @@ export default function PlansPage() {
     });
   }
 
+  const gymId = auth.gym.id;
   const currencyCode = auth.gym.currency;
+
+  // Re-runnable counterpart to Step 3 of the onboarding wizard. A gym that
+  // hit "Skip this step" lands here with zero plans and no obvious recovery;
+  // this CTA is the recovery surface. Same `createStarterPlans` helper as
+  // the wizard, so seeded rows are byte-identical regardless of entry point.
+  async function handleAddStarters() {
+    setSeeding(true);
+    const result = await createStarterPlans(gymId);
+    if (!result.ok) {
+      setSeeding(false);
+      toast({
+        variant: 'danger',
+        title: "Couldn't add starter plans",
+        description: result.error.message,
+      });
+      return;
+    }
+    // Refetch so the list state reflects the canonical server order rather
+    // than whatever order Supabase returned from the insert + select.
+    await load();
+    setSeeding(false);
+    toast({
+      variant: 'success',
+      title: `Added ${result.data.length} starter plans`,
+    });
+  }
 
   const filteredAndSorted = useMemo(() => {
     if (state.kind !== 'loaded') return [];
@@ -176,10 +213,12 @@ export default function PlansPage() {
         title="Plans"
         description="Define membership tiers and pricing. Plans drive expiry-date math when assigned to members."
         actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Add plan
-          </Button>
+          canEdit ? (
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add plan
+            </Button>
+          ) : null
         }
       />
       {state.kind === 'loaded' && state.plans.length > 0 && (
@@ -201,20 +240,27 @@ export default function PlansPage() {
   return (
     <PageShell header={header}>
       {state.kind === 'loading' && <LoadingState />}
-      {state.kind === 'error' && <ErrorState message={state.message} onRetry={load} />}
-      {state.kind === 'loaded' && state.plans.length === 0 && (
+      {state.kind === 'error' && (
         <Card>
-          <PageEmptyState
-            icon={CreditCard}
-            title="No plans yet"
-            description="Add your first plan — Monthly, Quarterly, Yearly, or your own — to start assigning memberships."
-            action={
-              <Button onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Add plan
-              </Button>
-            }
-          />
+          <PageError title="Couldn't load plans" message={state.message} onRetry={load} />
+        </Card>
+      )}
+      {state.kind === 'loaded' && state.plans.length === 0 && canEdit && (
+        <StarterPlansEmptyState
+          currencyCode={currencyCode}
+          onSeed={handleAddStarters}
+          onAddCustom={() => setCreateOpen(true)}
+          seeding={seeding}
+        />
+      )}
+      {state.kind === 'loaded' && state.plans.length === 0 && !canEdit && (
+        // Staff-friendly empty state -- they can't add plans, so there's no
+        // CTA to surface; just acknowledge the empty catalog so the page
+        // doesn't render a bare card.
+        <Card>
+          <div className="px-6 py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
+            No plans yet. Ask your gym owner to add one.
+          </div>
         </Card>
       )}
       {state.kind === 'loaded' && state.plans.length > 0 && filteredAndSorted.length === 0 && (
@@ -242,6 +288,7 @@ export default function PlansPage() {
               <PlanCard
                 plan={p}
                 currencyCode={currencyCode}
+                canEdit={canEdit}
                 onEdit={setEditing}
                 onDelete={setDeleting}
               />
@@ -287,11 +334,13 @@ export default function PlansPage() {
 function PlanCard({
   plan,
   currencyCode,
+  canEdit,
   onEdit,
   onDelete,
 }: {
   plan: Plan;
   currencyCode: string;
+  canEdit: boolean;
   onEdit: (plan: Plan) => void;
   onDelete: (plan: Plan) => void;
 }) {
@@ -320,7 +369,9 @@ function PlanCard({
               {durationChip}
             </div>
           </div>
-          <RowActions plan={plan} onEdit={onEdit} onDelete={onDelete} />
+          {canEdit && (
+            <RowActions plan={plan} onEdit={onEdit} onDelete={onDelete} />
+          )}
         </div>
 
         <div className="flex items-baseline gap-1">
@@ -377,6 +428,77 @@ function RowActions({
   );
 }
 
+// Empty-state CTA mirroring Step 3 of the onboarding wizard. Shows the same
+// STARTER_PLANS preview rows + "Add starter plans" affordance, but ALSO keeps
+// the "Add your own plan" escape hatch so an owner who wants custom tiers
+// from the start isn't railroaded. The seed CTA is primary because most
+// first-time gyms want a working catalog instantly; custom is secondary.
+function StarterPlansEmptyState({
+  currencyCode,
+  onSeed,
+  onAddCustom,
+  seeding,
+}: {
+  currencyCode: string;
+  onSeed: () => void;
+  onAddCustom: () => void;
+  seeding: boolean;
+}) {
+  return (
+    <Card>
+      <div className="flex flex-col items-center px-6 py-12 text-center">
+        <div className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-100 dark:bg-indigo-950 dark:text-indigo-400 dark:ring-indigo-900">
+          <Sparkles className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <h2 className="text-lg font-semibold tracking-tight text-neutral-950 dark:text-neutral-50">
+          Start with our recommended plans
+        </h2>
+        <p className="mt-1 max-w-sm text-sm text-neutral-600 dark:text-neutral-400">
+          Add Monthly, Quarterly, and Yearly tiers at typical pricing. You can
+          edit prices anytime.
+        </p>
+
+        <ul className="mt-6 w-full max-w-sm space-y-2 text-left">
+          {STARTER_PLANS.map((plan) => (
+            <li
+              key={plan.name}
+              className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-4 py-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/40"
+            >
+              <div>
+                <p className="font-medium text-neutral-900 dark:text-neutral-50">
+                  {plan.name}
+                </p>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  {plan.durationDays} days
+                </p>
+              </div>
+              <p className="font-semibold tracking-tight text-neutral-900 dark:text-neutral-50">
+                {formatCurrency(plan.price, currencyCode)}
+              </p>
+            </li>
+          ))}
+        </ul>
+
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+          <Button type="button" onClick={onSeed} loading={seeding}>
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
+            Add starter plans
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={onAddCustom}
+            disabled={seeding}
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Add your own plan
+          </Button>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 function LoadingState() {
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-busy="true" aria-live="polite">
@@ -396,20 +518,3 @@ function LoadingState() {
   );
 }
 
-function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <Card>
-      <div className="px-6 py-12 text-center" role="alert">
-        <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-50">
-          Couldn't load plans
-        </h2>
-        <p className="mx-auto mt-1 max-w-sm text-sm text-neutral-600 dark:text-neutral-400">
-          {message}
-        </p>
-        <Button variant="secondary" className="mt-4" onClick={onRetry}>
-          Try again
-        </Button>
-      </div>
-    </Card>
-  );
-}

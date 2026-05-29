@@ -18,6 +18,7 @@
 // We never pass gym_id from the client; PostgREST + RLS handle it.
 
 import { supabase } from './supabase';
+import { safe, type CanonicalError } from './safeFetch';
 import type { PaymentMethodSlice } from '../utils/dashboard';
 
 export type PaymentsAggregatesErrorCode = 'network' | 'forbidden' | 'unknown';
@@ -51,15 +52,18 @@ function err(
   return { code, message };
 }
 
-function mapPostgresError(
-  code: string | undefined,
-  message: string | undefined,
-): PaymentsAggregatesError {
-  const m = (message ?? '').toLowerCase();
-  if (code === '42501' || m.includes('row-level security')) {
-    return err('forbidden', "You can't read payments for this gym.");
+function toPaymentsAggregatesError(c: CanonicalError): PaymentsAggregatesError {
+  switch (c.code) {
+    case 'forbidden':
+      return err('forbidden', "You can't read payments for this gym.");
+    case 'network':
+      return err('network', c.message);
+    case 'not_found':
+    case 'unique_violation':
+    case 'check_violation':
+    case 'unknown':
+      return err('unknown', c.message || 'Could not load payment aggregates.');
   }
-  return err('unknown', message ?? 'Could not load payment aggregates.');
 }
 
 // Inputs are YYYY-MM-DD strings (IST). DashboardPage passes `todayIN()` +
@@ -73,46 +77,37 @@ export type GetDashboardAggregatesInput = {
 export async function getDashboardAggregates(
   input: GetDashboardAggregatesInput,
 ): Promise<PaymentsAggregatesResult<DashboardAggregates>> {
-  try {
-    // ONE query: paid OR pending. Filters keep the payload small even if a
-    // gym has years of history. We don't need amount_paise for rows outside
-    // (paid + this month) ∪ (pending), so the OR-filter is the tight slice.
-    //
-    // Postgrest OR syntax: `.or('status.eq.pending,and(status.eq.paid,paid_on.gte.X,paid_on.lte.Y)')`
-    const lookbackDays = input.breakdownLookbackDays ?? 30;
-    const breakdownStart = subtractDaysYMD(input.todayYMD, lookbackDays);
-    // Widen paid_on lower bound to the lookback start (which is <= monthStart
-    // by definition for the 30-day lookback), so a single query covers both
-    // the monthly-revenue slice AND the breakdown lookback window.
-    const paidLowerBound =
-      breakdownStart < input.monthStartYMD ? breakdownStart : input.monthStartYMD;
+  // ONE query: paid OR pending. Filters keep the payload small even if a
+  // gym has years of history. We don't need amount_paise for rows outside
+  // (paid + this month) ∪ (pending), so the OR-filter is the tight slice.
+  //
+  // Postgrest OR syntax: `.or('status.eq.pending,and(status.eq.paid,paid_on.gte.X,paid_on.lte.Y)')`
+  const lookbackDays = input.breakdownLookbackDays ?? 30;
+  const breakdownStart = subtractDaysYMD(input.todayYMD, lookbackDays);
+  // Widen paid_on lower bound to the lookback start (which is <= monthStart
+  // by definition for the 30-day lookback), so a single query covers both
+  // the monthly-revenue slice AND the breakdown lookback window.
+  const paidLowerBound =
+    breakdownStart < input.monthStartYMD ? breakdownStart : input.monthStartYMD;
 
-    const { data, error } = await supabase
+  const r = await safe<MinimalPaymentRow[]>(() =>
+    supabase
       .from('payments')
       .select('amount_paise, status, method, paid_on')
       .or(
         `status.eq.pending,and(status.eq.paid,paid_on.gte.${paidLowerBound},paid_on.lte.${input.todayYMD})`,
-      );
+      ),
+  );
+  if (!r.ok) return { ok: false, error: toPaymentsAggregatesError(r.error) };
 
-    if (error) {
-      return { ok: false, error: mapPostgresError(error.code, error.message) };
-    }
-
-    const rows = (data ?? []) as MinimalPaymentRow[];
-    return {
-      ok: true,
-      data: deriveAggregates(rows, {
-        monthStartYMD: input.monthStartYMD,
-        todayYMD: input.todayYMD,
-        breakdownStartYMD: breakdownStart,
-      }),
-    };
-  } catch (e) {
-    return {
-      ok: false,
-      error: err('network', e instanceof Error ? e.message : 'Network request failed.'),
-    };
-  }
+  return {
+    ok: true,
+    data: deriveAggregates(r.data ?? [], {
+      monthStartYMD: input.monthStartYMD,
+      todayYMD: input.todayYMD,
+      breakdownStartYMD: breakdownStart,
+    }),
+  };
 }
 
 // Exported for unit testing without supabase. DashboardPage doesn't call this

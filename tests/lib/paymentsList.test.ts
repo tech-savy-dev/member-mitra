@@ -121,13 +121,16 @@ describe('listPayments', () => {
     if (!result.ok) expect(result.error.code).toBe('unknown');
   });
 
-  it('maps fetch failure to network', async () => {
+  it('maps fetch failure to network with the canonical friendly message', async () => {
+    // Step 12.3b: the safeFetch wrapper substitutes a user-friendly message
+    // on network failures so every lib surfaces the same string. The raw
+    // "Failed to fetch" no longer leaks to the UI.
     sb.setRejected(new Error('Failed to fetch'));
     const result = await listPayments();
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe('network');
-      expect(result.error.message).toMatch(/failed to fetch/i);
+      expect(result.error.message).toMatch(/could not reach the server/i);
     }
   });
 

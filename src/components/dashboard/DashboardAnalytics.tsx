@@ -30,7 +30,7 @@ import {
 // amber (accent) + emerald (success) -- all already in DESIGN.md §2.
 const PIE_COLORS = ['#4f46e5', '#f59e0b', '#10b981', '#a3a3a3'];
 
-type Props =
+type Props = (
   | { state: 'loading' }
   | { state: 'error' }
   | {
@@ -40,9 +40,16 @@ type Props =
       // table). Empty array means "no paid rows in the lookback window" --
       // the pie card renders a "no data yet" placeholder instead of a chart.
       methodBreakdown: PaymentMethodSlice[];
-    };
+    }
+) & {
+  // RBAC §14.4 gate: payment-method pie is owner-only. When false, the
+  // analytics row collapses to a single column (member growth full-width)
+  // so manager / staff don't see a vacant slot.
+  showPaymentMix?: boolean;
+};
 
 export default function DashboardAnalytics(props: Props) {
+  const showPaymentMix = props.showPaymentMix ?? true;
   const theme = useTheme();
   const isDark = theme.resolved === 'dark';
   const axisColor = isDark ? '#a3a3a3' : '#525252';
@@ -54,10 +61,12 @@ export default function DashboardAnalytics(props: Props) {
 
   return (
     <section
-      className="mb-8 grid gap-4 lg:grid-cols-3"
+      className={
+        showPaymentMix ? 'mb-8 grid gap-4 lg:grid-cols-3' : 'mb-8'
+      }
       aria-label="Analytics"
     >
-      <Card className="lg:col-span-2">
+      <Card className={showPaymentMix ? 'lg:col-span-2' : undefined}>
         <CardHeader>
           <div className="flex items-start gap-3">
             <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-indigo-100 dark:bg-indigo-950 dark:text-indigo-400 dark:ring-indigo-900">
@@ -134,6 +143,7 @@ export default function DashboardAnalytics(props: Props) {
         </CardContent>
       </Card>
 
+      {showPaymentMix && (
       <Card>
         <CardHeader>
           <div className="flex items-start gap-3">
@@ -193,6 +203,7 @@ export default function DashboardAnalytics(props: Props) {
           </div>
         </CardContent>
       </Card>
+      )}
     </section>
   );
 }

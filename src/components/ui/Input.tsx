@@ -12,9 +12,13 @@ const inputVariants = cva(
         error:
           'border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/15',
       },
+      // Mobile floor (CLAUDE.md §9): `md` inputs hit 44 px on <lg viewports
+      // so a thumb on a 375 px screen lands cleanly; desktop keeps the
+      // denser 40 px rhythm. `sm` is reserved for filter widgets where the
+      // compact size is intentional.
       sz: {
         sm: 'h-8 px-3 text-xs',
-        md: 'h-10 px-3.5 text-sm',
+        md: 'h-11 px-3.5 text-sm lg:h-10',
         lg: 'h-12 px-4 text-sm',
       },
     },

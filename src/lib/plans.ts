@@ -4,6 +4,7 @@
 // supplies gym_id on insert.
 
 import { supabase } from './supabase';
+import { safe, type CanonicalError } from './safeFetch';
 import type { Plan, PlanUpdate } from '../types/models';
 
 export type PlansErrorCode =
@@ -67,44 +68,48 @@ function validatePrice(raw: number | undefined): PlansError | null {
   return null;
 }
 
-function mapPostgresError(
-  code: string | undefined,
-  message: string | undefined,
-): PlansError {
-  const m = (message ?? '').toLowerCase();
-  if (code === '23505' || m.includes('duplicate key')) {
-    return err('name_already_used', 'A plan with this name already exists for your gym.');
+// Translate the shared safeFetch canonical code into a PlansError. Unique
+// violations on `plans` come from the (gym_id, name) constraint -- mapped to
+// name_already_used. plans has no CHECK regex columns the UI can trip yet, so
+// check_violation falls through to unknown.
+function toPlansError(c: CanonicalError): PlansError {
+  switch (c.code) {
+    case 'unique_violation':
+      return err('name_already_used', 'A plan with this name already exists for your gym.');
+    case 'forbidden':
+      return err('forbidden', "You can't modify this plan.");
+    case 'not_found':
+      return err('not_found', 'Plan not found.');
+    case 'network':
+      return err('network', c.message);
+    case 'check_violation':
+    case 'unknown':
+      return err('unknown', 'Something went wrong. Please try again.');
   }
-  if (code === '42501' || m.includes('row-level security') || m.includes('violates row-level security')) {
-    return err('forbidden', "You can't modify this plan.");
-  }
-  if (code === 'PGRST116' || m.includes('results contain 0 rows')) {
-    return err('not_found', 'Plan not found.');
-  }
-  if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('network')) {
-    return err('network', 'Could not reach the server. Check your internet connection.');
-  }
-  return err('unknown', 'Something went wrong. Please try again.');
-}
-
-function mapCaught(caught: unknown): PlansError {
-  const message = caught instanceof Error ? caught.message : undefined;
-  return mapPostgresError(undefined, message);
 }
 
 export async function listPlans(): Promise<PlansResult<Plan[]>> {
-  try {
-    const { data, error } = await supabase
-      .from('plans')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    return { ok: true, data: data ?? [] };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+  const r = await safe<Plan[]>(() =>
+    supabase.from('plans').select('*').order('created_at', { ascending: false }),
+  );
+  if (!r.ok) return { ok: false, error: toPlansError(r.error) };
+  return { ok: true, data: r.data ?? [] };
 }
+
+// Curated set seeded by Step 13.6 of the onboarding wizard. Prices are
+// placeholders sized for an Indian metro gym -- owners are expected to edit
+// them from the Plans page after the first sign-in. Exported (rather than
+// inlined) so the wizard, the lib helper, and the test fixture all reference
+// the same source of truth.
+export const STARTER_PLANS: ReadonlyArray<{
+  name: string;
+  durationDays: number;
+  price: number;
+}> = [
+  { name: 'Monthly', durationDays: 30, price: 1500 },
+  { name: 'Quarterly', durationDays: 90, price: 4000 },
+  { name: 'Yearly', durationDays: 365, price: 14000 },
+];
 
 export async function createPlan(
   input: CreatePlanInput,
@@ -129,8 +134,8 @@ export async function createPlan(
   const priceErr = validatePrice(input.price);
   if (priceErr) return { ok: false, error: priceErr };
 
-  try {
-    const { data, error } = await supabase
+  const r = await safe<Plan>(() =>
+    supabase
       .from('plans')
       .insert({
         gym_id: input.gymId,
@@ -139,14 +144,38 @@ export async function createPlan(
         price: input.price,
       })
       .select()
-      .single();
+      .single(),
+  );
+  if (!r.ok) return { ok: false, error: toPlansError(r.error) };
+  if (!r.data) return { ok: false, error: err('unknown', 'Insert returned no row.') };
+  return { ok: true, data: r.data };
+}
 
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('unknown', 'Insert returned no row.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
+// Batch-insert the curated STARTER_PLANS for a freshly onboarded gym. Single
+// round-trip + transactional in Postgres -- a unique-violation on any row
+// rolls the whole batch back, so the caller never has to clean up partial
+// state. Validation lives at the boundary (gymId presence); the row values
+// come from STARTER_PLANS so per-field validation is unnecessary here.
+export async function createStarterPlans(
+  gymId: string,
+): Promise<PlansResult<Plan[]>> {
+  if (!gymId) return { ok: false, error: err('missing_field', 'Gym is required.') };
+
+  const rows = STARTER_PLANS.map((p) => ({
+    gym_id: gymId,
+    name: p.name,
+    duration_days: p.durationDays,
+    price: p.price,
+  }));
+
+  const r = await safe<Plan[]>(() =>
+    supabase.from('plans').insert(rows).select(),
+  );
+  if (!r.ok) return { ok: false, error: toPlansError(r.error) };
+  if (!r.data || r.data.length === 0) {
+    return { ok: false, error: err('unknown', 'Insert returned no rows.') };
   }
+  return { ok: true, data: r.data };
 }
 
 export async function updatePlan(
@@ -172,35 +201,21 @@ export async function updatePlan(
     return { ok: false, error: err('missing_field', 'Nothing to update.') };
   }
 
-  try {
-    const { data, error } = await supabase
-      .from('plans')
-      .update(row)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (!data) return { ok: false, error: err('not_found', 'Plan not found.') };
-    return { ok: true, data };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+  const r = await safe<Plan>(() =>
+    supabase.from('plans').update(row).eq('id', id).select().single(),
+  );
+  if (!r.ok) return { ok: false, error: toPlansError(r.error) };
+  if (!r.data) return { ok: false, error: err('not_found', 'Plan not found.') };
+  return { ok: true, data: r.data };
 }
 
 export async function deletePlan(id: string): Promise<PlansResult<null>> {
   if (!id) return { ok: false, error: err('missing_field', 'Plan id is required.') };
 
-  try {
-    const { error, count } = await supabase
-      .from('plans')
-      .delete({ count: 'exact' })
-      .eq('id', id);
-
-    if (error) return { ok: false, error: mapPostgresError(error.code, error.message) };
-    if (count === 0) return { ok: false, error: err('not_found', 'Plan not found.') };
-    return { ok: true, data: null };
-  } catch (caught) {
-    return { ok: false, error: mapCaught(caught) };
-  }
+  const r = await safe(() =>
+    supabase.from('plans').delete({ count: 'exact' }).eq('id', id),
+  );
+  if (!r.ok) return { ok: false, error: toPlansError(r.error) };
+  if (r.count === 0) return { ok: false, error: err('not_found', 'Plan not found.') };
+  return { ok: true, data: null };
 }

@@ -19,6 +19,13 @@ export const supabase: SupabaseClient<Database> = createClient<Database>(url, an
   auth: {
     persistSession: true,
     autoRefreshToken: true,
-    detectSessionInUrl: false,
+    // Magic-link + invite flows redirect back to the app with
+    // `#access_token=...&refresh_token=...` in the URL hash. With this
+    // false, supabase-js ignored the hash and no session was stored,
+    // leaving the AuthProvider stuck on `unauthenticated`. Step 14.6
+    // invite acceptance + future password-reset emails all require
+    // this to be true so supabase-js parses the hash on first load
+    // and writes the session to localStorage.
+    detectSessionInUrl: true,
   },
 });

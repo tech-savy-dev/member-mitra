@@ -32,12 +32,12 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import PageEmptyState from '../components/layout/PageEmptyState';
+import PageError from '../components/layout/PageError';
 import PageHeader from '../components/layout/PageHeader';
 import PageShell from '../components/layout/PageShell';
 import {
   Avatar,
   AvatarFallback,
-  Button,
   Card,
   FilterBar,
   FilterChipGroup,
@@ -53,6 +53,8 @@ import type { DailyPoint } from '../components/payments/PaymentsAnalytics';
 // the hero card + sparkline KPI tiles (same pattern as DashboardAnalytics).
 const PaymentsAnalytics = lazy(() => import('../components/payments/PaymentsAnalytics'));
 import { useAuth } from '../hooks/useAuth';
+import { useHasPermission } from '../hooks/useHasPermission';
+import { PERMISSIONS } from '../lib/permissions';
 import { cn } from '../lib/cn';
 import { listPayments } from '../lib/paymentsList';
 import type { PaymentMethod, PaymentStatus, PaymentWithRefs } from '../types/models';
@@ -372,6 +374,13 @@ function applyFiltersAndSort(
 
 export default function PaymentsPage() {
   const auth = useAuth();
+  // CLAUDE.md §14.4: payments.viewRows is the route gate (managed by
+  // <RequirePermission> in App.tsx), so by the time we reach this page
+  // the user has at least viewRows. Staff additionally lacks viewTotals,
+  // so the PaymentsAnalytics hero strip (today's collection + month
+  // aggregates + sparklines) must hide for them while the per-row
+  // activity feed stays.
+  const canSeeTotals = useHasPermission(PERMISSIONS.PaymentsViewTotals);
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [methodFilter, setMethodFilter] = useState<MethodFilter>('all');
@@ -536,20 +545,22 @@ export default function PaymentsPage() {
 
       {hasData && derived && (
         <div className="mt-2 space-y-4">
-          <Suspense fallback={<AnalyticsFallback />}>
-            <PaymentsAnalytics
-              todayPaise={derived.todayPaise}
-              yesterdayPaise={derived.yesterdayPaise}
-              heroSeries={derived.heroSeries}
-              collectedPaise={derived.collectedPaise}
-              pendingPaise={derived.pendingPaise}
-              paidCount={derived.paidCount}
-              collectedSeries={derived.collectedSeries}
-              pendingSeries={derived.pendingSeries}
-              paidCountSeries={derived.paidCountSeries}
-              currencyCode={currencyCode}
-            />
-          </Suspense>
+          {canSeeTotals && (
+            <Suspense fallback={<AnalyticsFallback />}>
+              <PaymentsAnalytics
+                todayPaise={derived.todayPaise}
+                yesterdayPaise={derived.yesterdayPaise}
+                heroSeries={derived.heroSeries}
+                collectedPaise={derived.collectedPaise}
+                pendingPaise={derived.pendingPaise}
+                paidCount={derived.paidCount}
+                collectedSeries={derived.collectedSeries}
+                pendingSeries={derived.pendingSeries}
+                paidCountSeries={derived.paidCountSeries}
+                currencyCode={currencyCode}
+              />
+            </Suspense>
+          )}
           <FilterBar>
             <FilterChipGroup
               label="Status"
@@ -580,7 +591,9 @@ export default function PaymentsPage() {
     <PageShell header={header}>
       <Card className="overflow-hidden p-0">
         {state.kind === 'loading' && <LoadingState />}
-        {state.kind === 'error' && <ErrorState message={state.message} onRetry={load} />}
+        {state.kind === 'error' && (
+          <PageError title="Couldn't load payments" message={state.message} onRetry={load} />
+        )}
         {state.kind === 'loaded' && state.payments.length === 0 && (
           <div className="p-6">
             <PageEmptyState
@@ -727,18 +740,3 @@ function AnalyticsFallback() {
   );
 }
 
-function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div className="px-6 py-12 text-center" role="alert">
-      <h2 className="text-base font-semibold text-neutral-950 dark:text-neutral-50">
-        Couldn't load payments
-      </h2>
-      <p className="mx-auto mt-1 max-w-sm text-sm text-neutral-600 dark:text-neutral-400">
-        {message}
-      </p>
-      <Button variant="secondary" className="mt-4" onClick={onRetry}>
-        Try again
-      </Button>
-    </div>
-  );
-}
